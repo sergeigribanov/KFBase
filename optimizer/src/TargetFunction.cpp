@@ -37,8 +37,8 @@
 namespace nopt = kfbase::newtonian_opt;
 
 nopt::TargetFunction::TargetFunction(const std::string &name, long n)
-    : Function(), ParamContainer(n), Named(name),
-      inverseCovarianceMatrix_(Eigen::MatrixXd::Zero(n, n))  {}
+  : Function(), ParamContainer(n), Named(name),
+    inverseCovarianceMatrix_(Eigen::MatrixXd::Zero(n, n))  {}
 
 nopt::TargetFunction::~TargetFunction() {}
 
@@ -46,7 +46,25 @@ nopt::TargetFunction::~TargetFunction() {}
 double nopt::TargetFunction::getTargetValue() const { return f(_xFinal, false); }
 
 double nopt::TargetFunction::getTargetValue(const Eigen::VectorXd& x) const {
-  return f(x.segment(getBeginIndex(), getN()));
+  // ---------------------------------------------------------------------------
+  // BUG FIX. The original implementation was
+  //
+  //     return f(x.segment(getBeginIndex(), getN()));
+  //
+  // and, since the second argument of f() defaults to "recalc = false", the
+  // method returned the CACHED value getCurF() and completely ignored "x". The
+  // cache is refreshed only by Function::updateValue(), which in turn is called
+  // only from Optimizer::updateValues() at the beginning of an iteration. The
+  // consequence was that the difference
+  //
+  //     calcTargetValue(x) - calcTargetValue(xp)
+  //
+  // in Optimizer::optimize() was identically zero, so the "|d(chi2)| < tol"
+  // part of the convergence criterion never failed. The documented meaning of
+  // this method is "the value of a target function calculated using an external
+  // vector of parameters x", hence the value has to be really evaluated at x.
+  // ---------------------------------------------------------------------------
+  return f(x.segment(getBeginIndex(), getN()), true);
 }
 
 void nopt::TargetFunction::updateIndices() {
@@ -55,7 +73,7 @@ void nopt::TargetFunction::updateIndices() {
 }
 
 void nopt::TargetFunction::setInverseCovarianceMatrix(
-    const Eigen::MatrixXd &matrix) {
+						      const Eigen::MatrixXd &matrix) {
   if (matrix.rows() == matrix.cols() && matrix.rows() == getN()) {
     inverseCovarianceMatrix_ = matrix;
   } else {

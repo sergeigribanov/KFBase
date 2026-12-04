@@ -31,10 +31,13 @@
 
 #include "kfbase/newtonian_opt/Optimizer.hpp"
 
+#include <Eigen/Eigenvalues>
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <unordered_map>
 #include <utility>
 
 namespace nopt = kfbase::newtonian_opt;
@@ -44,12 +47,63 @@ namespace nopt = kfbase::newtonian_opt;
 #include "kfbase/newtonian_opt/EqualityLagrangeConstraint.hpp"
 #include "kfbase/newtonian_opt/NameException.hpp"
 
+namespace {
+
+  // Relative threshold used to decide whether an eigenvalue of the diagonally
+  // scaled bordered (KKT) matrix has to be treated as zero.
+  const double STATIONARY_POINT_ZERO_TOL = 1.e-12;
+
+  // Second order classification of a stationary point of the constrained
+  // minimisation of the chi-square, based on the inertia of the bordered matrix
+  //     K = [ H_xx  A^T ]
+  //         [  A     0  ],
+  // where H_xx is the Hessian of the Lagrangian, A is the Jacobian of the m
+  // enabled holonomic constraints, and by Sylvester's law of inertia
+  //     inertia(K) = inertia(Z^T H_xx Z) + (m, m, 0),   Z = ker(A).
+  // Returns 0 for a local minimum, 1 for a local maximum, 2 for a saddle point
+  // and 3 for a degenerate / undefined case.
+  int classifyStationaryPoint(const Eigen::MatrixXd& K, long nLambda, long nFixed) {
+    const long n = K.rows();
+    if ((0 == n) || (n != K.cols())) return 3;
+    Eigen::VectorXd d = Eigen::VectorXd::Ones(n);
+    for (long i = 0; i < n; ++i) {
+      const double a = std::fabs(K(i, i));
+      if (a > 0.) d(i) = 1. / std::sqrt(a);
+    }
+    Eigen::MatrixXd Ks = d.asDiagonal() * K * d.asDiagonal();
+    Ks = 0.5 * (Ks + Ks.transpose()).eval();
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Ks, Eigen::EigenvaluesOnly);
+    if (Eigen::Success != es.info()) return 3;
+    const Eigen::VectorXd ev = es.eigenvalues();
+    double scale = 0.;
+    for (long i = 0; i < ev.size(); ++i) {
+      const double a = std::fabs(ev(i));
+      if (a > scale) scale = a;
+    }
+    if (0. == scale) return 3;
+    const double tol = STATIONARY_POINT_ZERO_TOL * scale;
+    long nNeg = 0;
+    long nPos = 0;
+    long nZero = 0;
+    for (long i = 0; i < ev.size(); ++i) {
+      if (ev(i) < -tol) ++nNeg;
+      else if (ev(i) > tol) ++nPos;
+      else ++nZero;
+    }
+    if (nZero != 0) return 3;
+    if (nNeg == nLambda) return 0;
+    if (nPos == nLambda + nFixed) return 1;
+    return 2;
+  }
+
+}  // namespace
+
 nopt::Optimizer::Optimizer(long nIter, double tolerance)
-    : _n(0),
-      _nIter(nIter),
-      _tol(tolerance),
-      _targetValue(std::numeric_limits<double>::infinity()),
-      _errorCode(1) {
+  : _n(0),
+    _nIter(nIter),
+    _tol(tolerance),
+    _targetValue(std::numeric_limits<double>::infinity()),
+    _errorCode(1) {
   // feenableexcept(FE_INVALID | FE_OVERFLOW);
 }
 
@@ -74,7 +128,7 @@ double nopt::Optimizer::getTargetValue(const std::string& targetName) const {
 }
 
 double nopt::Optimizer::getTargetValue(
-    const std::set<std::string>& targetNames) const {
+				       const std::set<std::string>& targetNames) const {
   double result = 0;
   for (const auto& name : targetNames) {
     result += _targets.at(name)->getTargetValue();
@@ -83,7 +137,7 @@ double nopt::Optimizer::getTargetValue(
 }
 
 const Eigen::VectorXd& nopt::Optimizer::getInitialParameters(
-    const std::string& name) const noexcept(false) {
+							     const std::string& name) const noexcept(false) {
   auto it = _targets.find(name);
   if (it == _targets.end()) {
     nopt::NameException<nopt::TargetFunction> e(name);
@@ -94,7 +148,7 @@ const Eigen::VectorXd& nopt::Optimizer::getInitialParameters(
 }
 
 const Eigen::VectorXd& nopt::Optimizer::getFinalParameters(
-    const std::string& name) const noexcept(false) {
+							   const std::string& name) const noexcept(false) {
   auto it = _targets.find(name);
   if (it == _targets.end()) {
     nopt::NameException<nopt::TargetFunction> e(name);
@@ -129,8 +183,8 @@ void nopt::Optimizer::addConstraint(nopt::Constraint* obj) noexcept(false) {
 }
 
 void nopt::Optimizer::addTargetToConstraint(
-    const std::string& targetFunctionName,
-    const std::string& constraintName) noexcept(false) {
+					    const std::string& targetFunctionName,
+					    const std::string& constraintName) noexcept(false) {
   auto ci = _constraints.find(constraintName);
   auto ti = _targets.find(targetFunctionName);
   if (ti == _targets.end()) {
@@ -147,7 +201,7 @@ void nopt::Optimizer::addTargetToConstraint(
 }
 
 void nopt::Optimizer::setParameters(
-    const std::string& name, const Eigen::VectorXd& params) noexcept(false) {
+				    const std::string& name, const Eigen::VectorXd& params) noexcept(false) {
   auto it = _targets.find(name);
   if (it == _targets.end()) {
     nopt::NameException<nopt::TargetFunction> e(name);
@@ -160,19 +214,26 @@ void nopt::Optimizer::setParameters(
 double nopt::Optimizer::calcTargetValue(const Eigen::VectorXd& x) const {
   double result = 0;
   for (const auto& el : _targets) {
+    // getTargetValue(x) really evaluates chi-square at x (see the fix in
+    // TargetFunction.cpp).
     result += el.second->getTargetValue(x);
   }
   for (const auto& el : _constraints) {
     if (el.second->isEnabled()) {
       const auto cnt = dynamic_cast<nopt::NonLagrangeConstraint*>(el.second);
       if (cnt) {
-        result += el.second->f(x);
+        // BUG FIX: the value has to be recalculated at x; the original call
+        // f(x) returned the cached value of the previous updateValues().
+        result += el.second->f(x, true);
       }
     }
   }
   return result;
 }
 
+// Sum of the absolute residuals of the enabled equality constraints. It is
+// kept for backward compatibility of the interface and is not used by the
+// convergence criterion anymore (see optimize()).
 double nopt::Optimizer::calcResidual(const Eigen::VectorXd& x) const {
   double result = 0;
   for (const auto& el : _constraints) {
@@ -181,7 +242,7 @@ double nopt::Optimizer::calcResidual(const Eigen::VectorXd& x) const {
       const auto cnt = dynamic_cast<nopt::EqualityLagrangeConstraint*>(el.second);
       if (cnt) {
         result +=
-            cnt->calcResidual(x);
+	  cnt->calcResidual(x);
       }
     }
   }
@@ -261,7 +322,7 @@ double nopt::Optimizer::getdxTHdx() const {
 }
 
 void nopt::Optimizer::enableConstraint(const std::string& name) noexcept(
-    false) {
+									 false) {
   auto it = _constraints.find(name);
   if (it != _constraints.end()) {
     if (!it->second->isEnabled()) {
@@ -280,7 +341,7 @@ void nopt::Optimizer::enableConstraint(const std::string& name) noexcept(
 }
 
 void nopt::Optimizer::disableConstraint(const std::string& name) noexcept(
-    false) {
+									  false) {
   auto it = _constraints.find(name);
   if (it != _constraints.end()) {
     if (it->second->isEnabled()) {
@@ -302,7 +363,25 @@ void nopt::Optimizer::checkLimits(Eigen::VectorXd* x) const {
   bool flag = false;
   for (const auto& el : _targets) {
     if (el.second->haveLimits()) {
-      flag = flag || el.second->checkLimits(x);
+      // -----------------------------------------------------------------------
+      // BUG FIX (short-circuit evaluation).
+      //
+      // The original line was
+      //
+      //     flag = flag || el.second->checkLimits(x);
+      //
+      // The operator "||" is short-circuiting in C++: as soon as "flag" has
+      // become true (i.e. at least one target has already violated a limit),
+      // the right-hand operand - the call of checkLimits() itself - is NOT
+      // evaluated, so all the following targets were never checked and their
+      // parameters could silently leave the allowed ranges. The order in which
+      // the unordered_map of targets is traversed is unspecified, hence which
+      // objects "escaped" the check depended on the event and on the
+      // implementation. The result of the call is now stored in a temporary
+      // variable, so the check is always performed for every target.
+      // -----------------------------------------------------------------------
+      const bool clamped = el.second->checkLimits(x);
+      flag = flag || clamped;
     }
   }
   if (flag) {
@@ -315,7 +394,6 @@ void nopt::Optimizer::checkLimits(Eigen::VectorXd* x) const {
       }
     }
   }
-
 }
 
 void nopt::Optimizer::checkPeriodical(Eigen::VectorXd* x) const {
@@ -334,6 +412,62 @@ void nopt::Optimizer::updateInitialParams() {
 void nopt::Optimizer::optimize() {
   Eigen::VectorXd x = getBeginParameterVector();
   onFitBegin(x);
+
+  // ===========================================================================
+  // Per-constraint scales: the violation of every equality constraint at the
+  // starting point of the fit, i.e. |h_k(x0) - c_k|. They are used to measure
+  // the residual of each constraint in its own units (dimensionless ratio),
+  // so that the feasibility test does not mix GeV and cm and does not depend
+  // on the number of constraints, i.e. on the hypothesis.
+  // ===========================================================================
+  std::unordered_map<std::string, double> residualScale;
+  double maxInitialResidual = 0.;
+  for (const auto& el : _constraints) {
+    if (!el.second->isEnabled()) continue;
+    const auto cnt =
+      dynamic_cast<nopt::EqualityLagrangeConstraint*>(el.second);
+    if (!cnt) continue;
+    const double r = cnt->calcResidual(x);
+    residualScale.insert(std::make_pair(el.first, r));
+    if (r > maxInitialResidual) maxInitialResidual = r;
+  }
+  // A constraint which is satisfied at the starting point BY CONSTRUCTION
+  // (e.g. the momentum constraint of an intermediate particle whose initial
+  // four-momentum is the sum of the momenta of its decay products) has a zero
+  // or a round-off sized initial residual. Such a constraint does not define a
+  // meaningful scale of its own and is measured in the units of the largest
+  // initial violation instead.
+  const double SCALE_REL_TOL = 1.e-8;
+  for (auto& el : residualScale) {
+    if (el.second < SCALE_REL_TOL * maxInitialResidual) {
+      el.second = maxInitialResidual;
+    }
+  }
+
+  // Dimensionless feasibility measure: the maximum, over the enabled equality
+  // constraints, of |h_k(x) - c_k| / |h_k(x0) - c_k|.
+  const auto scaledResidual =
+    [this, &residualScale](const Eigen::VectorXd& xv) -> double {
+      double result = 0.;
+      for (const auto& el : _constraints) {
+	if (!el.second->isEnabled()) continue;
+	const auto cnt =
+          dynamic_cast<nopt::EqualityLagrangeConstraint*>(el.second);
+	if (!cnt) continue;
+	const double r = cnt->calcResidual(xv);
+	const auto it = residualScale.find(el.first);
+	const double scale = (residualScale.end() != it) ? it->second : 0.;
+	if (scale > 0.) {
+	  const double ratio = r / scale;
+	  if (ratio > result) result = ratio;
+	} else {
+	  // Fallback to the absolute test when no scale is available at all.
+	  if (r > result) result = r;
+	}
+      }
+      return result;
+    };
+
   Eigen::VectorXd xp;
   for (int i = 0; i < _nIter; ++i) {
     xp = x;
@@ -341,15 +475,42 @@ void nopt::Optimizer::optimize() {
     x -= d2f(x).partialPivLu().solve(df(x));
     checkLimits(&x);
     checkPeriodical(&x);
-    if (std::fabs(calcTargetValue(x) - calcTargetValue(xp)) < _tol &&
-        calcResidual(x) < _tol) {
+    // -------------------------------------------------------------------------
+    // CONVERGENCE CRITERION (fixed earlier): both parts are dimensionless.
+    //   * optimality: relative change of the chi-square between two consecutive
+    //     iterates is below the tolerance;
+    //   * feasibility: every constraint is satisfied to the fraction
+    //     "tolerance" of its own initial violation.
+    // Both have to hold simultaneously.
+    // -------------------------------------------------------------------------
+    const double chi2New = calcTargetValue(x);
+    const double chi2Old = calcTargetValue(xp);
+    const double dChi2 = std::fabs(chi2New - chi2Old);
+    const bool chi2Converged = (dChi2 < _tol * (1. + std::fabs(chi2New)));
+    const bool residualConverged = (scaledResidual(x) < _tol);
+    if (chi2Converged && residualConverged) {
       onFitEnd(x);
+      // Local minimum test (fixed earlier): the type of the stationary point is
+      // decided from the inertia of the bordered (KKT) matrix. The values of
+      // _errorCode are unchanged: 0 - local minimum, 1 - no convergence,
+      // 2 - stationary point which is not a local minimum, or degeneracy.
+      const Eigen::MatrixXd K = d2f(x);
       Eigen::VectorXd dx = calcDParams(x);
-      _dxTHdx = dx.dot(d2f(x) * dx);
-      _invHessian = d2f(x).inverse();
-      if (_dxTHdx > 0.) { _errorCode = 0; }
-      else {
-        _errorCode = 2.;
+      _dxTHdx = dx.dot(K * dx);
+      _invHessian = K.inverse();
+      long nLambda = 0;
+      for (const auto& el : _constraints) {
+        if (!el.second->isEnabled()) continue;
+        if (dynamic_cast<nopt::LagrangeConstraint*>(el.second)) ++nLambda;
+      }
+      long nFixed = 0;
+      for (const auto& el : _targets) {
+        nFixed += static_cast<long>(el.second->getFixedParamIndices().size());
+      }
+      if (0 == classifyStationaryPoint(K, nLambda, nFixed)) {
+        _errorCode = 0;
+      } else {
+        _errorCode = 2;
       }
       _iters = i + 1;
       return;
@@ -371,6 +532,9 @@ void nopt::Optimizer::onFitBegin(const Eigen::VectorXd& x) {
 }
 
 void nopt::Optimizer::onFitEnd(const Eigen::VectorXd& x) {
+  // Refresh the cached f / df / d2f of every target so that the reported
+  // chi-squares correspond to the fitted parameters (fixed earlier).
+  updateValues(x);
   for (auto& el : _targets) {
     el.second->setFinalParameters(x);
     el.second->onFitEnd(x);
@@ -411,7 +575,7 @@ Eigen::VectorXd nopt::Optimizer::getBeginParameterVector() const {
   for (const auto& el : _targets) {
     result.segment(el.second->getBeginIndex(),
                    el.second->getN()) =
-        el.second->getBeginParameters();
+      el.second->getBeginParameters();
   }
   for (const auto& el : _constraints) {
     if (el.second->isEnabled()) {
@@ -449,7 +613,7 @@ int nopt::Optimizer::getNumberOfEnabledConstraints() const {
 }
 
 bool nopt::Optimizer::isConstraintEnabled(
-    const std::string& constraintName) const {
+					  const std::string& constraintName) const {
   return _constraints.at(constraintName)->isEnabled();
 }
 

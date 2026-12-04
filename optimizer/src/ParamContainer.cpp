@@ -29,6 +29,7 @@
  *
  */
 
+#include <cmath>
 #include <iostream>
 #include "kfbase/newtonian_opt/ParamContainer.hpp"
 
@@ -82,7 +83,13 @@ void nopt::ParamContainer::setFinalParameters(const Eigen::VectorXd& xfull) {
 void nopt::ParamContainer::setLowerLimit(long index, double value) {
   if (index < _xInitial.size() && index >= 0) {
     // TO DO : exception if upper limit is lower
-    _lowerLimits.insert(std::make_pair(index, value));
+    //
+    // NOTE: operator[] is used instead of insert() on purpose. unordered_map::
+    // insert() does NOT overwrite an already existing key, so a repeated call
+    // of setLowerLimit() for the same parameter (e.g. a limit which is first
+    // set by kfcmd::core::Hypothesis::addVertexXYZ() and afterwards refined by
+    // the user) was silently ignored. With operator[] the last call wins.
+    _lowerLimits[index] = value;
   } else {
     // TO DO: exception
   }
@@ -91,7 +98,10 @@ void nopt::ParamContainer::setLowerLimit(long index, double value) {
 void nopt::ParamContainer::setUpperLimit(long index, double value) {
   if (index < _xInitial.size() && index >= 0) {
     // TO DO : exception if upper limit is lower
-    _upperLimits.insert(std::make_pair(index, value));
+    //
+    // See the note in setLowerLimit(): operator[] is required because insert()
+    // would not overwrite a previously set limit.
+    _upperLimits[index] = value;
   } else {
     // TO DO: exception
   }
@@ -107,7 +117,7 @@ bool nopt::ParamContainer::checkLimits(Eigen::VectorXd* x) const {
     index = _beginIndex + el.first;
     if ((*x)(index) < el.second) {
       (*x)(index) =
-          _xBegin(el.first);
+	_xBegin(el.first);
       result = true;
     }
   }
@@ -118,7 +128,7 @@ bool nopt::ParamContainer::checkLimits(Eigen::VectorXd* x) const {
     index = _beginIndex + el.first;
     if ((*x)(index) > el.second) {
       (*x)(index) = _xBegin(el.first);
-       result = true;
+      result = true;
     }
   }
   return result;
@@ -129,32 +139,82 @@ void nopt::ParamContainer::setPeriod(long index, double left, double right) {
     // TO DO: exception
   }
   if (index < _xInitial.size() && index >= 0) {
-    _periodical.insert(std::make_pair(index, std::make_pair(left, right)));
+    // See the note in setLowerLimit(): operator[] is used because insert()
+    // would not overwrite a previously defined period of this parameter.
+    _periodical[index] = std::make_pair(left, right);
   } else {
     // TO DO: exception
   }
 }
 
 void nopt::ParamContainer::checkPeriodical(Eigen::VectorXd* x) const {
-  long index;
-  long nsteps;
-  double period;
-  double delta;
   for (const auto& el : _periodical) {
     if (isFixedParameter(el.first)) {
       continue;
     }
-    index = _beginIndex + el.first;
-    period = el.second.second - el.second.first;
-    if ((*x)[index] >= el.second.second) {
-      delta = (*x)[index] - el.second.second;
-      nsteps = (long) (delta / period);
-      nsteps += 1l;
-      (*x)[index] -= nsteps * period;
-    } else if ((*x)[index] < el.second.first) {
-      delta = el.second.first - (*x)[index];
-      nsteps = (long) (delta / period);
-      nsteps += 1l;
+    const long index = _beginIndex + el.first;
+    // The period is defined as (right - left) of the interval passed to
+    // setPeriod(). For the azimuthal angles of the particle parametrisations
+    // it is exactly 2*pi.
+    const double period = el.second.second - el.second.first;
+    // -------------------------------------------------------------------------
+    // Guard against a degenerate period. setPeriod() only writes a "TO DO"
+    // comment when right <= left, therefore a zero or a negative period can
+    // reach this point. The original code would have divided by zero and cast
+    // the resulting infinity to long, which is undefined behaviour.
+    // -------------------------------------------------------------------------
+    if (!(period > 0.)) {
+      continue;
+    }
+    // -------------------------------------------------------------------------
+    // BUG FIX (wrapping of periodical parameters).
+    //
+    // OLD behaviour: the parameter itself was wrapped into the ABSOLUTE window
+    // [left, right), e.g. an azimuthal angle into [0, 2*pi). That is not
+    // compatible with the penalty term of the fit, because
+    // TargetFunction::f() evaluates
+    //
+    //     chi2 = (x - x_initial)^T * V^{-1} * (x - x_initial),
+    //
+    // i.e. the penalty depends on the ABSOLUTE value of the parameter. An angle
+    // that overshoots the window boundary by a fraction of a radian would be
+    // shifted by a WHOLE period, and its chi-square contribution would grow by
+    // approximately (period / sigma)^2, which is of the order of 1e6 for a
+    // typical angular resolution of a few mrad and destroys the fit. Moreover,
+    // if the measured angle happens to be outside [left, right) (which is
+    // possible, the range of the azimuthal angle in the input trees is not
+    // guaranteed), the wrapping fired on the very first iteration.
+    //
+    // NEW behaviour: the DEVIATION of the parameter from its measured (initial)
+    // value is reduced to the nearest integer number of periods:
+    //
+    //     deviation = x - x_initial
+    //     x        -= period * round(deviation / period)
+    //
+    // so that the deviation is mapped into [-period/2, +period/2). This is the
+    // only shift which is both physically equivalent and compatible with the
+    // penalty term:
+    //
+    //   * the shift is an integer number of periods, therefore every periodic
+    //     function of the parameter is unchanged. For the azimuthal angle this
+    //     is sufficient: it enters the particle and vertex parametrisations
+    //     only through sin() and cos() (see kfcmd::core::ChargedParticle,
+    //     kfcmd::core::Photon, kfbase::core::ParticleMassLessThetaPhiE and
+    //     kfbase::core::VertexRhoPhiZ);
+    //
+    //   * the deviation from the measured value stays minimal, so the penalty
+    //     term stays finite and small;
+    //
+    //   * in the typical situation (|deviation| much smaller than half a
+    //     period, e.g. a few mrad for an azimuthal angle) the correction is
+    //     exactly zero, i.e. the function is a no-op and the behaviour of the
+    //     fit is unchanged.
+    // -------------------------------------------------------------------------
+    const double reference = _xInitial(el.first);
+    const double deviation = (*x)(index) - reference;
+    const double nsteps = std::floor(deviation / period + 0.5);
+    if (0. != nsteps) {
+      (*x)(index) -= nsteps * period;
     }
   }
 }

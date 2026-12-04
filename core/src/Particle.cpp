@@ -30,14 +30,17 @@
  */
 
 #include "kfbase/core/Particle.hpp"
-#include <unsupported/Eigen/KroneckerProduct>
+
+// <unsupported/Eigen/KroneckerProduct> is not needed anymore: it was used only
+// by the old (incorrect) implementation of evalPxPyPzInvCovMatrix(), which is
+// replaced below by an explicit propagation of errors.
 
 namespace nopt = kfbase::newtonian_opt;
 namespace core = kfbase::core;
 
 core::Particle::Particle(const std::string& name, long n, double mass,
-                           double charge)
-    : nopt::TargetFunction(name, n), _mass(mass), _charge(charge) {}
+			 double charge)
+  : nopt::TargetFunction(name, n), _mass(mass), _charge(charge) {}
 
 core::Particle::~Particle() {}
 
@@ -89,21 +92,54 @@ void core::Particle::onFitEnd(const Eigen::VectorXd& x) {
 
 Eigen::Matrix3d
 core::Particle::evalPxPyPzInvCovMatrix(const Eigen::VectorXd &x,
-                                       const Eigen::MatrixXd &totalInvCovM) const {
+                                       const Eigen::MatrixXd &totalCovM) const {
+  // ---------------------------------------------------------------------------
+  // BUG FIX. The contract of the second argument has been changed:
+  //
+  //   OLD (incorrect): "inverse covariance matrix of all the fitted
+  //                     parameters", of which the diagonal block was taken and
+  //                     plugged into the least squares problem J K J^T = W. A
+  //                     block of an inverse covariance matrix is the CONDITIONAL
+  //                     information matrix and cannot be used as the covariance
+  //                     matrix of the parameters of a particle; moreover the
+  //                     least squares problem has a completely different
+  //                     solution than the correct transformation K = J^T W J
+  //                     and is not even well posed when J is not square (7
+  //                     parameters of a charged track versus 3 momentum
+  //                     components).
+  //
+  //   NEW (correct): "covariance matrix of all the fitted parameters", i.e.
+  //                  2 * (inverse Hessian of the fit). Its diagonal block is
+  //                  the MARGINAL covariance matrix of the parameters of this
+  //                  particle, and the covariance matrix of (px, py, pz) is
+  //                  obtained by the exact first order propagation of errors,
+  //                       Cov(p) = J^T * Cov(params) * J.
+  //                  The method returns the inverse of that matrix, as its name
+  //                  says.
+  // ---------------------------------------------------------------------------
   const long bi = getBeginIndex();
   const long n = getN();
+  if ((0 == totalCovM.rows()) || (totalCovM.rows() != totalCovM.cols()) ||
+      (0 == x.size()) || (bi < 0) || (n <= 0) ||
+      ((bi + n) > totalCovM.rows()) || ((bi + n) > x.size())) {
+    // Either the fit has not been performed yet, or the object does not belong
+    // to the fitted parameter vector.
+    return Eigen::Matrix3d::Zero();
+  }
+  // Marginal covariance matrix of the fitted parameters of this particle.
+  const Eigen::MatrixXd covParams = totalCovM.block(bi, bi, n, n);
+  // Jacobian of (px, py, pz) with respect to the parameters of this particle,
+  // evaluated at the fitted point. calcOutputDMomentumComponent() returns a
+  // vector whose size is the size of the FULL parameter vector, hence only the
+  // block that belongs to this particle is taken.
   Eigen::MatrixXd pJ(n, 3);
   pJ.col(0) = calcOutputDMomentumComponent(x, kfbase::core::MOMENT_X)
-                  .block(bi, 0, n, 1);
+    .segment(bi, n);
   pJ.col(1) = calcOutputDMomentumComponent(x, kfbase::core::MOMENT_Y)
-                  .block(bi, 0, n, 1);
+    .segment(bi, n);
   pJ.col(2) = calcOutputDMomentumComponent(x, kfbase::core::MOMENT_Z)
-                  .block(bi, 0, n, 1);
-  Eigen::MatrixXd pJxpJ = Eigen::KroneckerProduct(pJ, pJ).eval();
-  Eigen::MatrixXd invCovM = totalInvCovM.block(bi, bi, n, n);
-  Eigen::Map<const Eigen::VectorXd> invCovV(invCovM.data(), n * n);
-  Eigen::VectorXd invPxPyPzCovV =
-      pJxpJ.bdcSvd(Eigen::ComputeThinU | Eigen::ComputeThinV).solve(invCovV);
-  Eigen::Map<Eigen::MatrixXd> invPxPyPzCovM(invPxPyPzCovV.data(), 3, 3);
-  return invPxPyPzCovM;
+    .segment(bi, n);
+  // Exact first order propagation of errors.
+  const Eigen::Matrix3d pCovM = pJ.transpose() * covParams * pJ;
+  return pCovM.inverse();
 }
