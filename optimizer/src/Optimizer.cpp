@@ -146,7 +146,11 @@ nopt::Optimizer::Optimizer(long nIter, double tolerance)
       _finalParams(),
       _finalHessian(),
       _algorithm(ALGO_NEWTON),
-      _maxEval(0) {
+      _maxEval(0),
+      // The per-call diagnostics of the external solver are OFF by default: a
+      // production run over millions of events must stay silent. The messages
+      // are enabled explicitly with setExternalOptimizerWarnings(true).
+      _externalWarnings(false) {
   // feenableexcept(FE_INVALID | FE_OVERFLOW);
 }
 
@@ -185,6 +189,8 @@ nopt::Optimizer::ALGORITHM nopt::Optimizer::getAlgorithm() const {
 
 void nopt::Optimizer::setAlgorithm(ALGORITHM algorithm) {
 #ifndef KFBASE_HAVE_NLOPT
+  // This message describes the CONFIGURATION of the library, not a per-event
+  // condition, therefore it is not affected by the diagnostics switch.
   if (ALGO_NEWTON != algorithm) {
     std::cerr << "[WARNING] kfbase has been built without NLopt: the requested "
               << "optimization algorithm is not available, the built-in Newton "
@@ -208,6 +214,16 @@ long nopt::Optimizer::getMaxNumberOfEvaluations() const {
 
 void nopt::Optimizer::setMaxNumberOfEvaluations(long maxEval) {
   _maxEval = maxEval;
+}
+
+void nopt::Optimizer::setExternalOptimizerWarnings(bool enabled) {
+  // Only the printout of optimizeNlopt() depends on this flag. Nothing else -
+  // the error code, the fitted parameters, the covariance matrices - changes.
+  _externalWarnings = enabled;
+}
+
+bool nopt::Optimizer::getExternalOptimizerWarnings() const {
+  return _externalWarnings;
 }
 
 const Eigen::VectorXd& nopt::Optimizer::getInitialParameters(
@@ -880,11 +896,11 @@ void nopt::Optimizer::optimizeNlopt() {
     // The Newton backend never checks the starting point: checkLimits() is
     // applied only to the points produced by the iterations, so a measured value
     // outside the allowed range - which does happen for the tracks that the
-    // quality cuts used to reject, e.g. pt = 2.3 GeV with pt <= 1.1 GeV, or
-    // |ctg(theta)| > 20 - is silently kept and the parameter stays pinned there
-    // for the whole fit. For an external solver the starting point has to be
-    // feasible: it is projected onto the box here. For every parameter that is
-    // already inside its limits this is a no-op.
+    // quality cuts used to reject, e.g. pt = 2.3 GeV with pt <= 1.1 GeV - is
+    // silently kept and the parameter stays pinned there for the whole fit. For
+    // an external solver the starting point has to be feasible: it is projected
+    // onto the box here. For every parameter that is already inside its limits
+    // this is a no-op.
     // -------------------------------------------------------------------------
     std::vector<double> y(nfree);
     for (unsigned k = 0; k < nfree; ++k) {
@@ -937,9 +953,21 @@ void nopt::Optimizer::optimizeNlopt() {
     if (solverOk && feasible) {
       finalizeFit(x, ctx.nevals);
     } else {
-      std::cerr << "[kfbase] external optimizer did not converge";
-      if (!solverMsg.empty()) std::cerr << ": " << solverMsg;
-      std::cerr << std::endl;
+      // -----------------------------------------------------------------------
+      // Diagnostics of a NON-fatal condition: the solver stopped short of the
+      // requested accuracy, or reached a point where the constraints are not
+      // satisfied closely enough. This is a normal event for the NLopt based
+      // algorithms (NLOPT_ROUNDOFF_LIMITED is a documented, often acceptable
+      // termination, and the evaluation budget is finite), therefore the line
+      // is printed only when the diagnostics switch is ON. The switch changes
+      // nothing but the printout: _errorCode, the parameters and the covariance
+      // matrices are set below in exactly the same way in both cases.
+      // -----------------------------------------------------------------------
+      if (_externalWarnings) {
+        std::cerr << "[kfbase] external optimizer did not converge";
+        if (!solverMsg.empty()) std::cerr << ": " << solverMsg;
+        std::cerr << std::endl;
+      }
       onFitEnd(x);
       _errorCode = 1;
       Eigen::VectorXd dx = calcDParams(x);
@@ -948,12 +976,17 @@ void nopt::Optimizer::optimizeNlopt() {
       _iters = static_cast<int>(ctx.nevals);
     }
   } catch (const std::exception& e) {
-    // A failure while setting up the solver (e.g. a rejected bound or a
-    // constraint list) must not leave the object in an undefined state: the
-    // initial parameters are reported and the error code says that the fit did
-    // not converge.
-    std::cerr << "[kfbase] external optimizer could not be started: "
-              << e.what() << std::endl;
+    // -------------------------------------------------------------------------
+    // A failure while setting up the solver (a rejected bound, a rejected
+    // constraint list, ...). This is also a per-call condition - it repeats for
+    // every event - therefore it is subject to the same diagnostics switch.
+    // The object is never left in an undefined state: the initial parameters
+    // are reported and the error code says that the fit did not converge.
+    // -------------------------------------------------------------------------
+    if (_externalWarnings) {
+      std::cerr << "[kfbase] external optimizer could not be started: "
+                << e.what() << std::endl;
+    }
     Eigen::VectorXd x = map.xBase;
     onFitEnd(x);
     _errorCode = 1;
@@ -962,6 +995,8 @@ void nopt::Optimizer::optimizeNlopt() {
     _iters = 0;
   }
 #else
+  // The message below describes the CONFIGURATION of the library, not a
+  // per-event condition, therefore it is not affected by the diagnostics switch.
   std::cerr << "[WARNING] kfbase has been built without NLopt: falling back to "
             << "the built-in Newton method" << std::endl;
   optimizeNewton();
@@ -973,11 +1008,7 @@ void nopt::Optimizer::optimizeNlopt() {
 //
 // They MUST be defined here: they are declared in the header and are called by
 // optimizeNewton(), optimizeNlopt(), finalizeFit() and updateInitialParams().
-// Without these definitions the library refers to symbols that do not exist,
-// which shows up as
-//     libkfbase_newtonian_opt.so: undefined reference to Optimizer::onFitBegin
-//     libkfbase_newtonian_opt.so: undefined reference to Optimizer::onFitEnd
-// at the link stage of any downstream executable.
+// Without these definitions the library refers to symbols that do not exist.
 // =============================================================================
 
 void nopt::Optimizer::onFitBegin(const Eigen::VectorXd& x) {

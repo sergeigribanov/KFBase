@@ -159,6 +159,35 @@ namespace kfbase {
        *        restores the automatic choice)
        */
       void setMaxNumberOfEvaluations(long);
+
+      // -----------------------------------------------------------------------
+      // Diagnostics of the external optimizer.
+      //
+      // The NLopt based backends report a diagnostic line for EVERY call which
+      // did not end in one of the "success" codes. In a production run over
+      // millions of events that produces a screenful of messages: with up to
+      // eight fits per selected event and with a solver which routinely stops
+      // at NLOPT_ROUNDOFF_LIMITED (a perfectly normal, documented termination),
+      // the diagnostics become pure noise and hide the messages which really
+      // matter.
+      //
+      // The messages are therefore emitted only when this switch is on. The
+      // default value is OFF, i.e. a silent run; the switch changes NOTHING
+      // except the printout - the error code, the fitted parameters and the
+      // covariance matrices are identical in both cases.
+      //
+      // Note that the two messages about the LIBRARY CONFIGURATION (namely "the
+      // library was built without NLopt" and the fallback of setAlgorithm()) are
+      // NOT affected by this switch: they are reported once per process and they
+      // never describe a per-event condition.
+      // -----------------------------------------------------------------------
+      //! Enable or disable the per-call diagnostics of the external optimizer
+      /*!
+       * @param enabled (true - print a line for every failed/short-stopped call)
+       */
+      void setExternalOptimizerWarnings(bool enabled);
+      //! A getter for the "external optimizer diagnostics" switch
+      bool getExternalOptimizerWarnings() const;
       //! A getter for initial parameters of a target function
       /*!
        * @param name (target function name)
@@ -354,15 +383,6 @@ namespace kfbase {
 
       // -----------------------------------------------------------------------
       // Helpers of the optimization backends.
-      //
-      // Both backends finish with exactly the same set of operations:
-      //     onFitEnd(x)  ->  K = _finalHessian  ->  _invHessian, _dxTHdx,
-      //     classification of the stationary point  ->  _errorCode,
-      // where x contains the Lagrange multiplier at the slot of every enabled
-      // constraint. The Newton backend obtains the multipliers from the KKT
-      // solution, the NLopt backend recovers them from the stationarity
-      // condition; this is why the covariance matrices and the local minimum
-      // test are identical for both algorithms.
       // -----------------------------------------------------------------------
       //! The built-in Newton method (the historical behaviour)
       void optimizeNewton();
@@ -429,11 +449,15 @@ namespace kfbase {
       std::unordered_map<std::string, double> _constants;
       //! Final Parameters
       Eigen::VectorXd _finalParams;
+      //! Final Hessian
       Eigen::MatrixXd _finalHessian;
       //! The selected optimization algorithm
       ALGORITHM _algorithm;
       //! Budget of an external optimizer, in function evaluations (<= 0: auto)
       long _maxEval;
+      //! "Print the per-call diagnostics of the external optimizer" switch.
+      //! The default is false: a production run must be silent.
+      bool _externalWarnings;
     };
   } // namespace newtonian_opt
 } // namespace kfbase

@@ -257,11 +257,10 @@ void core::Hypothesis::setTolerance(double tolerance) {
 }
 
 // -----------------------------------------------------------------------------
-// Pass-through methods of the optimizer selection. They exist so that the user
-// code does not have to know that the optimizer is a private member: the
-// hypothesis is the natural place to ask for "which numerical method should be
-// used". The default is ALGO_NEWTON, so nothing changes until one of the other
-// values is requested explicitly.
+// Pass-through methods of the optimizer selection and of its diagnostics. They
+// exist so that the user code does not have to know that the optimizer is a
+// private member. The defaults (ALGO_NEWTON, warnings off) reproduce the
+// historical behaviour exactly.
 // -----------------------------------------------------------------------------
 void core::Hypothesis::setOptimizationAlgorithm(
     kfbase::newtonian_opt::Optimizer::ALGORITHM algorithm) {
@@ -279,6 +278,14 @@ void core::Hypothesis::setMaxNumberOfEvaluations(long maxEval) {
 
 long core::Hypothesis::getMaxNumberOfEvaluations() const {
   return _opt.getMaxNumberOfEvaluations();
+}
+
+void core::Hypothesis::setExternalOptimizerWarnings(bool enabled) {
+  _opt.setExternalOptimizerWarnings(enabled);
+}
+
+bool core::Hypothesis::getExternalOptimizerWarnings() const {
+  return _opt.getExternalOptimizerWarnings();
 }
 
 void core::Hypothesis::prepare() {

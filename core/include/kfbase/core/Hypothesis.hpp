@@ -197,6 +197,28 @@ namespace kfbase {
       //! A getter for the budget of the external optimizer
       long getMaxNumberOfEvaluations() const;
 
+      // -----------------------------------------------------------------------
+      // Diagnostics of the external optimizer.
+      //
+      // The NLopt based backends emit a diagnostic line for every call which did
+      // not end in one of the "success" codes. With up to eight fits per selected
+      // event this is a very large number of lines, and practically all of them
+      // describe a NORMAL termination (NLOPT_ROUNDOFF_LIMITED is a documented
+      // code meaning "no further progress is possible at the machine precision",
+      // often with a usable result). The messages are therefore off by default
+      // and are switched on explicitly when debugging.
+      //
+      // The switch affects the printout only: the error code, the fitted
+      // parameters and the covariance matrices are identical in both cases.
+      // -----------------------------------------------------------------------
+      //! Enable or disable the per-call diagnostics of the external optimizer
+      /*!
+       * @param enabled (true - print a line for every failed/short-stopped call)
+       */
+      void setExternalOptimizerWarnings(bool);
+      //! A getter for the "external optimizer diagnostics" switch
+      bool getExternalOptimizerWarnings() const;
+
       void setMaxNumberOfIterations(long);
       void setTolerance(double);
       //! A method that used to add a constant
