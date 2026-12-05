@@ -5,7 +5,7 @@ using namespace kfbase::core;
 ConstantMomentumParticle::ConstantMomentumParticle(const std::string &name,
                                                    double energy,
                                                    const Eigen::Vector3d &p)
-  : Particle(name, 4, 0.) {
+    : Particle(name, 4, 0.) {
   fixParameter(0, p(0));
   fixParameter(1, p(1));
   fixParameter(2, p(2));
@@ -15,10 +15,20 @@ ConstantMomentumParticle::ConstantMomentumParticle(const std::string &name,
 ConstantMomentumParticle::~ConstantMomentumParticle() {}
 
 bool ConstantMomentumParticle::isOutputD2MomentumComponentZero(
-							       MOMENT_COMPONENT) const {
-  // calcOutputD2MomentumComponent() returns MatrixXd::Zero(x.size(), x.size())
-  // for every component; skipping the call adds/subtracts nothing.
+    MOMENT_COMPONENT) const {
   return true;
+}
+
+// The gradient of a constant four-momentum with respect to the parameters is
+// identically zero, therefore nothing is accumulated. The parameters are also
+// FIXED (fixParameter in the constructor), so even the penalty term has no
+// gradient here.
+void ConstantMomentumParticle::addOutputDMomentumComponent(
+    const Eigen::VectorXd&, MOMENT_COMPONENT, double, Eigen::VectorXd*) const {
+}
+
+void ConstantMomentumParticle::addInputDMomentumComponent(
+    const Eigen::VectorXd&, MOMENT_COMPONENT, double, Eigen::VectorXd*) const {
 }
 
 double ConstantMomentumParticle::calcOutputMomentumComponent(const Eigen::VectorXd& x,

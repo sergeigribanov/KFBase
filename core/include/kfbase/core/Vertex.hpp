@@ -6,11 +6,7 @@
 
 namespace kfbase {
   namespace core {
-     /**
-     * The VERTEX_COMPONENT enum enumerates x, y and z components of
-     * vertex vector
-     */
-    enum VERTEX_COMPONENT { VERTEX_X = 0, VERTEX_Y = 1, VERTEX_Z = 2 };
+     enum VERTEX_COMPONENT { VERTEX_X = 0, VERTEX_Y = 1, VERTEX_Z = 2 };
 
     class Vertex : public kfbase::newtonian_opt::TargetFunction {
     public:
@@ -24,31 +20,27 @@ namespace kfbase {
                                                        VERTEX_COMPONENT) const = 0;
       virtual Eigen::MatrixXd calcD2CartesianCoordinate(const Eigen::VectorXd &,
                                                         VERTEX_COMPONENT) const = 0;
-      // -----------------------------------------------------------------------
-      // PERF: cheap query about the second derivative of a Cartesian component.
-      //
-      // VertexXYZ has an identically zero second derivative for all three
-      // components, so a vertex constraint used to allocate and zero a full
-      // N x N matrix only to subtract a matrix of zeros. The default answer is
-      // "no" (the value has to be computed); VertexXYZ overrides this method
-      // for its components.
-      // -----------------------------------------------------------------------
       virtual bool isD2VertexComponentZero(VERTEX_COMPONENT) const;
-      // -----------------------------------------------------------------------
-      // PERF: accumulation of the second derivative of a Cartesian component
-      // directly into a caller-owned matrix.
-      //
-      //     scale = +1 : result  +=  D2
-      //     scale = -1 : result  -=  D2
-      //     scale =  0 : no-op
-      //
-      // The default implementation evaluates the full matrix and adds it,
-      // which reproduces the historical behaviour bit-for-bit. Block-local
-      // vertex parametrisations override it to avoid the full N x N allocation.
-      // -----------------------------------------------------------------------
+      // PERF: accumulate the second derivative of a Cartesian component
       virtual void addD2CartesianCoordinate(
           const Eigen::VectorXd& x, VERTEX_COMPONENT component,
           double scale, Eigen::MatrixXd* result) const;
+      // -----------------------------------------------------------------------
+      // PERF: accumulate the GRADIENT of a Cartesian component into a
+      // caller-owned vector.
+      //
+      //     scale = +1 : result += grad(coord)
+      //     scale =  0 : no-op
+      //
+      // calcDCartesianCoordinate() allocates a full-length vector for what is a
+      // single non-zero entry in the case of a VertexXYZ. A vertex constraint
+      // asks for this gradient at every trial point of the solver, so the
+      // default full-vector implementation is replaced by a one-entry write in
+      // VertexXYZ.
+      // -----------------------------------------------------------------------
+      virtual void addDCartesianCoordinate(
+          const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+          double scale, Eigen::VectorXd* result) const;
       virtual void onFitBegin(const Eigen::VectorXd&) override final;
       virtual void onFitEnd(const Eigen::VectorXd&) override final;
       private:

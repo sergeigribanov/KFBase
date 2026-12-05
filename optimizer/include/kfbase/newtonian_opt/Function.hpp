@@ -83,9 +83,35 @@ namespace kfbase {
        */
       void setConstants(std::unordered_map<std::string, double>*);
       virtual void updateIndices() = 0;
-      void updateValue(const Eigen::VectorXd&);
+      // -----------------------------------------------------------------------
+      // PERF: this method is VIRTUAL so that a subclass can skip the refresh of
+      // the cached Hessian.
+      //
+      // updateValue() refreshes three caches: _cur_f, _cur_df and _cur_d2f. The
+      // Hessian cache is a full N x N matrix (N is the total number of the fit
+      // parameters, e.g. 64 for the K_S K pi hypotheses), i.e. 32 kB, and for an
+      // equality constraint it is pure waste: the optimizer accumulates the
+      // constraint Hessian directly into its own matrix through
+      // Constraint::addD2F() and never reads the cache back. See the override
+      // in EqualityLagrangeConstraint.
+      // -----------------------------------------------------------------------
+      virtual void updateValue(const Eigen::VectorXd&);
 
     protected:
+      //! Refresh the cached value and gradient, leaving the Hessian untouched
+      /*!
+       * This method sets _cur_f and _cur_df only. It exists so that a subclass
+       * whose Hessian is not cached (see EqualityLagrangeConstraint) can skip a
+       * full N x N allocation and memset per call.
+       *
+       * IMPORTANT: after a call of this method the cached Hessian is STALE. A
+       * subclass that uses it must therefore not return getCurD2F() from its
+       * d2f() implementation - it has to compute the Hessian on demand instead.
+       *
+       * @param x (vector of parameters)
+       */
+      void updateValueNoHessian(const Eigen::VectorXd&);
+
       void addIndex(long);
       void addIndices(long, long);
       void removeIndex(long);

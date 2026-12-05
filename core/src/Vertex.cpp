@@ -8,13 +8,9 @@ Vertex::Vertex(const std::string &name)
 Vertex::~Vertex() {}
 
 bool Vertex::isD2VertexComponentZero(VERTEX_COMPONENT) const {
-  // Default: the second derivative has to be computed.
   return false;
 }
 
-// Default implementation of the "accumulate the second derivative" API. It
-// evaluates the full N x N matrix and adds (or subtracts) it from the
-// caller-provided accumulator, exactly as the historical code did.
 void Vertex::addD2CartesianCoordinate(const Eigen::VectorXd& x,
                                       VERTEX_COMPONENT component,
                                       double scale,
@@ -22,6 +18,17 @@ void Vertex::addD2CartesianCoordinate(const Eigen::VectorXd& x,
   if (!result) return;
   if (0. == scale) return;
   *result += scale * calcD2CartesianCoordinate(x, component);
+}
+
+// Default: evaluate the full-length gradient vector and add it. Correct for
+// every vertex parametrisation; VertexXYZ overrides it with a one-entry write.
+void Vertex::addDCartesianCoordinate(const Eigen::VectorXd& x,
+                                     VERTEX_COMPONENT component,
+                                     double scale,
+                                     Eigen::VectorXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  *result += scale * calcDCartesianCoordinate(x, component);
 }
 
 const TVector3 &Vertex::getInitialXYZ() const { return initialXYZ_; }

@@ -65,7 +65,6 @@ void core::InputVertexConstraint::setVertex(core::Vertex* vertex) {
 
 double core::InputVertexConstraint::h(const Eigen::VectorXd& x) const {
   const auto it = getTargets().begin();
-  // !!! cast
   return static_cast<const core::VertexParticle *>(it->second)
     ->calcInputVertexComponent(x, _component) -
     vertex_->calcCartesianCoordinate(x, _component);
@@ -73,26 +72,36 @@ double core::InputVertexConstraint::h(const Eigen::VectorXd& x) const {
 
 Eigen::VectorXd core::InputVertexConstraint::dh(const Eigen::VectorXd& x) const {
   Eigen::VectorXd result = Eigen::VectorXd::Zero(x.size());
-  const auto it = getTargets().begin();
-  // !!! cast
-  result += static_cast<const core::VertexParticle*>(it->second)
-    ->calcInputDVertexComponent(x, _component);
-  result -= vertex_->calcDCartesianCoordinate(x, _component);
+  addDHImpl(x, 1., &result);
   return result;
+}
+
+void core::InputVertexConstraint::addDHImpl(const Eigen::VectorXd& x,
+                                            double scale,
+                                            Eigen::VectorXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  const auto it = getTargets().begin();
+  static_cast<const core::VertexParticle*>(it->second)
+    ->addInputDVertexComponent(x, _component, +scale, result);
+  vertex_->addDCartesianCoordinate(x, _component, -scale, result);
 }
 
 Eigen::MatrixXd core::InputVertexConstraint::d2h(const Eigen::VectorXd& x) const {
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
-  const auto it = getTargets().begin();
-  // !!! cast
-  static_cast<const core::VertexParticle*>(it->second)
-      ->addInputD2VertexComponent(x, _component, +1., &result);
-  // PERF: the vertex side is skipped for the identically zero derivatives
-  // (VertexXYZ: all components). For the other vertex parametrisations the
-  // "addD2CartesianCoordinate" method is invoked with the explicit sign -1 and
-  // its default implementation falls back to the full-matrix path.
-  if (!vertex_->isD2VertexComponentZero(_component)) {
-    vertex_->addD2CartesianCoordinate(x, _component, -1., &result);
-  }
+  addD2H(x, 1., &result);
   return result;
+}
+
+void core::InputVertexConstraint::addD2H(const Eigen::VectorXd& x,
+                                         double scale,
+                                         Eigen::MatrixXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  const auto it = getTargets().begin();
+  static_cast<const core::VertexParticle*>(it->second)
+      ->addInputD2VertexComponent(x, _component, +scale, result);
+  if (!vertex_->isD2VertexComponentZero(_component)) {
+    vertex_->addD2CartesianCoordinate(x, _component, -scale, result);
+  }
 }

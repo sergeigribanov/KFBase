@@ -41,82 +41,35 @@ namespace kfbase {
   namespace core {
     /**
      * Implementation of a facility that describes particle properties
-     * (including a particle vertex)  and returns particle chi-square as
+     * (including a particle vertex) and returns particle chi-square as
      * a target function for CCGO optimizer.
      */
     class VertexParticle : public Particle {
     public:
-      //! A constructor
-      /*!
-       * @param name (particle name)
-       *
-       * @param n (number of particle parameters)
-       *
-       * @param mass (particle mass)
-       *
-       * @param charge (particle charge)
-       */
       VertexParticle(const std::string&, long, double = 0, double = 0);
-      //! A destructor
       virtual ~VertexParticle();
-      //! A getter for a particle initial vertex
       const TVector3& getInitialVertex() const;
-      //! A getter for a particle final vertex
       const TVector3 &getFinalVertex() const;
-      //! A getter for a particle initial vertex
       const TVector3& getInitialOutputVertex() const;
-      //! A getter for a particle final vertex
       const TVector3& getFinalOutputVertex() const;
       const TVector3 &getInitialInputVertex() const;
       const TVector3 &getFinalInputVertex() const;
-      //! A method that used to calculate a particle vertex component
-      /*!
-       * @param x (vector of parameters)
-       *
-       * @param component (vertex component)
-       */
       virtual double calcOutputVertexComponent(const Eigen::VectorXd& x,
                                                VERTEX_COMPONENT component) const = 0;
       virtual double
       calcInputVertexComponent(const Eigen::VectorXd &x,
                                 VERTEX_COMPONENT component) const = 0;
-      //! A method that used to calculate gradient of a particle vertex component
-      /*!
-       * @param x (vector of parameters)
-       *
-       * @param component (vertex component)
-       */
       virtual Eigen::VectorXd calcOutputDVertexComponent(const Eigen::VectorXd& x,
                                                          VERTEX_COMPONENT component) const = 0;
       virtual Eigen::VectorXd calcInputDVertexComponent(const Eigen::VectorXd &x,
                                                         VERTEX_COMPONENT component) const = 0;
-      //! A method that used to calculate hessian of a particle vertex component
-      /*!
-       * @param x (vector of parameters)
-       *
-       * @param component (vertex component)
-       */
       virtual Eigen::MatrixXd calcOutputD2VertexComponent(const Eigen::VectorXd& x,
                                                     VERTEX_COMPONENT component) const = 0;
       virtual Eigen::MatrixXd
       calcInputD2VertexComponent(const Eigen::VectorXd &x,
                                  VERTEX_COMPONENT component) const = 0;
 
-      // -----------------------------------------------------------------------
-      // PERF: accumulation of the second derivative of a vertex component
-      // directly into a caller-owned matrix.
-      //
-      // Exactly the same reasoning as for addOutputD2MomentumComponent() in
-      // Particle: the full N x N matrix is allocated and zeroed to represent a
-      // small block (7 x 7 for a charged track, 4 x 4 for an intermediate
-      // neutral particle). The default implementation below keeps the
-      // historical full-matrix behaviour and is correct for every
-      // parametrisation; the block-local classes override it.
-      //
-      //     scale = +1 : result  +=  D2
-      //     scale = -1 : result  -=  D2
-      //     scale =  0 : no-op
-      // -----------------------------------------------------------------------
+      // PERF: accumulate the second derivative of a vertex component
       virtual void addOutputD2VertexComponent(
           const Eigen::VectorXd& x, VERTEX_COMPONENT component,
           double scale, Eigen::MatrixXd* result) const;
@@ -124,12 +77,30 @@ namespace kfbase {
           const Eigen::VectorXd& x, VERTEX_COMPONENT component,
           double scale, Eigen::MatrixXd* result) const;
 
+      // -----------------------------------------------------------------------
+      // PERF: accumulate the GRADIENT of a vertex component into a caller-owned
+      // vector.
+      //
+      //     scale = +1 : result += grad(coord)
+      //     scale =  0 : no-op
+      //
+      // The trajectory of a charged track depends on its own parameters only,
+      // so the gradient of its vertex coordinate is block local and can be
+      // written as seven entries instead of a full-length vector. The default
+      // below keeps the historical full-vector behaviour for every other
+      // parametrisation.
+      // -----------------------------------------------------------------------
+      virtual void addOutputDVertexComponent(
+          const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+          double scale, Eigen::VectorXd* result) const;
+      virtual void addInputDVertexComponent(
+          const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+          double scale, Eigen::VectorXd* result) const;
+
       virtual void onFitBegin(const Eigen::VectorXd&) override;
       virtual void onFitEnd(const Eigen::VectorXd&) override;
      protected:
-      //! An initial vertex of a particle
       TVector3 _initialOutputVertex;
-      //! A final vertex of a particle
       TVector3 _finalOutputVertex;
       TVector3 _initialInputVertex;
       TVector3 _finalInputVertex;

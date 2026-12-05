@@ -56,52 +56,47 @@ double core::MomentumConstraint::h(const Eigen::VectorXd& x) const {
   return result;
 }
 
+// Gradient of h(x). Kept for the public interface; it is now a thin wrapper
+// around the block-only accumulation, so a single allocation is performed
+// instead of one per particle.
 Eigen::VectorXd core::MomentumConstraint::dh(const Eigen::VectorXd& x) const {
   Eigen::VectorXd result = Eigen::VectorXd::Zero(x.size());
+  addDHImpl(x, 1., &result);
+  return result;
+}
+
+void core::MomentumConstraint::addDHImpl(const Eigen::VectorXd& x, double scale,
+                                         Eigen::VectorXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
   for (const auto& el : inputs_) {
-    result += el->calcInputDMomentumComponent(x, _component);
+    el->addInputDMomentumComponent(x, _component, +scale, result);
   }
   for (const auto& el : outputs_) {
-    result -= el->calcOutputDMomentumComponent(x, _component);
+    el->addOutputDMomentumComponent(x, _component, -scale, result);
   }
-  return result;
 }
 
 Eigen::MatrixXd core::MomentumConstraint::d2h(const Eigen::VectorXd& x) const {
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
-  // ---------------------------------------------------------------------------
-  // PERF: the second derivatives are accumulated directly into the shared
-  // accumulator via the "add*" API.
-  //
-  // For a particle whose second derivative of the requested momentum component
-  // is identically zero (ConstantMomentumParticle for all components,
-  // ParticlePxPyPz and IntermediateNeutralParticle for px, py, pz), the
-  // corresponding contribution is skipped entirely - which was already done in
-  // the previous version.
-  //
-  // For the remaining particles the "add*" method is invoked with an explicit
-  // sign (+1 for the inputs, -1 for the outputs). Particles whose second
-  // derivative is entirely contained in their own parameter block - which
-  // covers all charged tracks of the CMD-3 hypotheses - override the "add*"
-  // methods with a block-only implementation, so no N x N temporary is
-  // allocated. For the rest (e.g. photons) the default implementation falls
-  // back to the full-matrix path, which is always correct.
-  //
-  // The values added to "result" are bit-for-bit identical to those of
-  //     result += calcInputD2MomentumComponent(x, _component);
-  //     result -= calcOutputD2MomentumComponent(x, _component);
-  // ---------------------------------------------------------------------------
+  addD2H(x, 1., &result);
+  return result;
+}
+
+void core::MomentumConstraint::addD2H(const Eigen::VectorXd& x, double scale,
+                                      Eigen::MatrixXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
   for (const auto& el : inputs_) {
     if (!el->isInputD2MomentumComponentZero(_component)) {
-      el->addInputD2MomentumComponent(x, _component, +1., &result);
+      el->addInputD2MomentumComponent(x, _component, +scale, result);
     }
   }
   for (const auto& el : outputs_) {
     if (!el->isOutputD2MomentumComponentZero(_component)) {
-      el->addOutputD2MomentumComponent(x, _component, -1., &result);
+      el->addOutputD2MomentumComponent(x, _component, -scale, result);
     }
   }
-  return result;
 }
 
 void core::MomentumConstraint::add(const nopt::TargetFunction *obj) {

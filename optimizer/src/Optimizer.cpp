@@ -27,6 +27,40 @@
  * @author Sergei Gribanov
  * Contact: ssgribanov@gmail.com
  *
+ * =============================================================================
+ * STRUCTURE OF THE FILE
+ * =============================================================================
+ *   1. anonymous namespace: the second-order classification of a stationary
+ *      point (inertia of the bordered KKT matrix);
+ *   2. constructor / destructor and the public interface;
+ *   3. the building blocks f / df / d2f and the residual helpers;
+ *   4. optimize(): dispatch between the built-in Newton backend and the NLopt
+ *      backend;
+ *   5. finalizeFit(): the common tail of both backends (Hessian, covariance,
+ *      error code);
+ *   6. optimizeNewton(): the historical algorithm;
+ *   7. the mapping between the compact vector seen by NLopt and the full vector;
+ *   8. the NLopt callbacks and the NLopt backend;
+ *   9. onFitBegin() / onFitEnd() and the remaining accessors.
+ *
+ * =============================================================================
+ * PERFORMANCE NOTES (do not remove - they explain why the code looks like this)
+ * =============================================================================
+ *   (a) d2f() accumulates the Hessian of every constraint through
+ *       Constraint::addD2F(), so no constraint ever builds a full N x N matrix
+ *       during an optimization. Only the small blocks of the objects involved
+ *       (7x7 per charged track, 3x3 or 4x4 per vertex) are written.
+ *   (b) the equality constraints do not cache their Hessian at all: their
+ *       updateValue() refreshes the value and the gradient only.
+ *   (c) the NLopt callbacks reuse the two work buffers carried by
+ *       CallbackData (xBuf, gBuf) instead of allocating vectors per call.
+ *   (d) optimizeNewton() exits early when an iterate does not move: the map
+ *       x -> x' is deterministic, so the remaining iterations would reproduce
+ *       the very same point. The reported state is identical to the one after
+ *       exhausting the budget; only the iteration counter differs.
+ *   (e) classifyStationaryPoint() builds the congruently scaled matrix in one
+ *       pass over the lower triangle instead of materialising two temporaries.
+ * =============================================================================
  */
 
 #include "kfbase/newtonian_opt/Optimizer.hpp"
@@ -71,77 +105,71 @@ const double CONSTRAINT_TOL_FLOOR = 1.e-12;
 
 // -----------------------------------------------------------------------------
 // Second order classification of a stationary point of the constrained
-// minimisation of the chi-square, based on the inertia of the bordered matrix
+// minimisation of the chi-square, based on the INERTIA of the bordered matrix
 //
 //     K = [ H_xx  A^T ]
 //         [  A     0  ],
 //
 // where H_xx is the Hessian of the Lagrangian and A is the m x n Jacobian of
-// the enabled holonomic constraints. By Sylvester's law of inertia
+// the enabled holonomic constraints.
 //
-//     inertia(K) = inertia(Z^T H_xx Z) + (m, m, 0),   Z = ker(A),
+// THEORY. Let Z be a basis of ker(A). By Sylvester's law of inertia
+//
+//     inertia(K) = inertia(Z^T H_xx Z) + (m, m, 0),
 //
 // i.e. the bordered matrix has exactly m negative and m positive eigenvalues
-// more than the reduced Hessian. Consequently
+// more than the reduced Hessian Z^T H_xx Z. Consequently
 //
-//     n_-(K) == m and no zero eigenvalue  <=>  local minimum,
-//     n_+(K) == m + nFixed                <=>  local maximum,
-//     anything else                       <=>  saddle point or degeneracy.
+//     n_-(K) == m, no zero eigenvalue  <=>  local MINIMUM,
+//     n_+(K) == m + nFixed             <=>  local MAXIMUM,
+//     anything else                    <=>  saddle point or degeneracy.
+//
+// Here nFixed is the number of parameters fixed before the fit: their Hessian
+// rows are set to the corresponding unit vectors by the optimizer, so they are
+// decoupled and contribute one positive unit eigenvalue each, which lies in
+// ker(A) and therefore has to be subtracted in the criterion for the maximum.
+//
+// WHY THE INERTIA AND NOT "dx^T H dx". The condition of the second order has to
+// hold for EVERY vector of the tangent space ker(A), not for a single vector.
+// The vector dx = x_fit - x_initial is structurally NOT in ker(A), because by
+// construction h(x_fit) = 0 while h(x_initial) != 0 - so a test based on dx
+// measures the curvature in a direction which the criterion must exclude.
+//
+// NUMERICS. The parameters are measured in different units (GeV, rad, cm), so
+// the eigenvalues of K are badly scaled. The inertia is invariant under a
+// congruent transformation, therefore K is pre- and post-multiplied by
+// D = diag(1/sqrt(|K_ii|)); after that the eigenvalues are of the order of one.
+//
+// PERF. The scaling is applied in ONE pass over the lower triangle, exploiting
+// the symmetry: Ks(i, j) = Ks(j, i) = K(i, j) * d(i) * d(j). The previous
+// implementation copied the matrix, scaled every row and every column (three
+// full passes) and then allocated another matrix for "0.5*(Ks + Ks^T)".
 //
 // Returns 0 for a local minimum, 1 for a local maximum, 2 for a saddle point
 // and 3 for a degenerate / undefined case.
-//
-// The matrix is scaled congruently by 1/sqrt(|K_ii|) before the eigenvalue
-// decomposition, because the parameters are measured in different units (GeV,
-// rad, cm) and the unscaled matrix is badly conditioned. The inertia is
-// invariant under a congruent transformation (Sylvester's law), so the
-// classification "how many eigenvalues are negative / positive / zero" is not
-// affected by the scaling - only the numerical accuracy of the classification
-// is improved.
-//
-// PERF: the congruent scaling is applied IN PLACE on a single copy of the
-// matrix instead of being evaluated as the expression
-//
-//     d.asDiagonal() * K * d.asDiagonal()
-//
-// which creates two extra N x N temporary matrices and does twice as much
-// memory traffic. Both formulations are mathematically identical:
-//     (D K D)_ij = d_i * K_ij * d_j.
 // -----------------------------------------------------------------------------
 int classifyStationaryPoint(const Eigen::MatrixXd& K, long nLambda, long nFixed) {
   const long n = K.rows();
   if ((0 == n) || (n != K.cols())) return 3;
 
-  // The copy is necessary: the input matrix is const and the solver below needs
-  // the scaled, symmetrised version.
-  Eigen::MatrixXd Ks = K;
-
-  // Diagonal scaling factors d_i = 1/sqrt(|K_ii|); a zero diagonal entry is
-  // left unscaled (d_i = 1), which keeps the subsequent eigenvalue decomposition
-  // well defined.
+  // Diagonal scaling factors d_i = 1/sqrt(|K_ii|). A zero diagonal entry is
+  // left unscaled (d_i = 1), which keeps the decomposition well defined.
   Eigen::VectorXd d = Eigen::VectorXd::Ones(n);
   for (long i = 0; i < n; ++i) {
-    const double a = std::fabs(Ks(i, i));
+    const double a = std::fabs(K(i, i));
     if (a > 0.) d(i) = 1. / std::sqrt(a);
   }
 
-  // Ks <- D * Ks * D, applied in place. Scaling row i multiplies Ks(i, *) by
-  // d_i; scaling column i multiplies Ks(*, i) by d_i. Applied to every i, the
-  // result is Ks_ij -> Ks_ij * d_i * d_j, exactly the congruent transformation
-  // performed by d.asDiagonal() * K * d.asDiagonal(). No temporary matrix is
-  // created (the row and the column are scaled in place, which is aliasing-free
-  // because the operation is a scalar multiplication of a contiguous block).
+  // Single-pass congruent copy from the lower triangle.
+  Eigen::MatrixXd Ks(n, n);
   for (long i = 0; i < n; ++i) {
-    if (1. != d(i)) {
-      Ks.row(i) *= d(i);
-      Ks.col(i) *= d(i);
+    const double di = d(i);
+    for (long j = 0; j <= i; ++j) {
+      const double v = K(i, j) * di * d(j);
+      Ks(i, j) = v;
+      Ks(j, i) = v;
     }
   }
-
-  // Symmetrisation: the input matrix is assumed to be symmetric, but a tiny
-  // asymmetry may exist because of round-off in the assembly; the averaging of
-  // the two triangles removes it without changing a symmetric matrix at all.
-  Ks = 0.5 * (Ks + Ks.transpose()).eval();
 
   Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Ks, Eigen::EigenvaluesOnly);
   if (Eigen::Success != es.info()) return 3;
@@ -169,6 +197,10 @@ int classifyStationaryPoint(const Eigen::MatrixXd& K, long nLambda, long nFixed)
 
 }  // namespace
 
+// =============================================================================
+// Construction / destruction.
+// =============================================================================
+
 nopt::Optimizer::Optimizer(long nIter, double tolerance)
     : _n(0),
       _nIter(nIter),
@@ -185,13 +217,17 @@ nopt::Optimizer::Optimizer(long nIter, double tolerance)
       _finalHessian(),
       _algorithm(ALGO_NEWTON),
       _maxEval(0),
-      // The per-call diagnostics of the external solver are OFF by default: a
-      // production run over millions of events must stay silent.
+      // The per-call diagnostics of the external solver are OFF by default:
+      // a production run over millions of events must stay silent.
       _externalWarnings(false) {
   // feenableexcept(FE_INVALID | FE_OVERFLOW);
 }
 
 nopt::Optimizer::~Optimizer() {}
+
+// =============================================================================
+// Simple accessors.
+// =============================================================================
 
 long nopt::Optimizer::getN() const { return _n; }
 
@@ -285,6 +321,15 @@ const Eigen::VectorXd& nopt::Optimizer::getFinalParameters(
   return it->second->getFinalParameters();
 }
 
+// =============================================================================
+// Registration of the targets and of the constraints.
+//
+// addTarget() assigns the begin index of the object inside the full parameter
+// vector and extends the total length _n. The order of registration therefore
+// determines the layout of x; it must not be changed after the first call of
+// optimize(), because the begin indices are not recomputed.
+// =============================================================================
+
 void nopt::Optimizer::addTarget(nopt::TargetFunction* obj) noexcept(false) {
   if (_targets.find(obj->getName()) == _targets.end()) {
     obj->setConstants(&_constants);
@@ -338,10 +383,14 @@ void nopt::Optimizer::setParameters(
   it->second->setInitialParameters(params);
 }
 
+// =============================================================================
+// The target function and its derivatives.
+// =============================================================================
+
 double nopt::Optimizer::calcTargetValue(const Eigen::VectorXd& x) const {
   double result = 0;
   for (const auto& el : _targets) {
-    // getTargetValue(x) really evaluates the chi-square at x; the cached value
+    // getTargetValue(x) REALLY evaluates the chi-square at x; the cached value
     // is not used (see the corresponding fix in TargetFunction.cpp).
     result += el.second->getTargetValue(x);
   }
@@ -349,6 +398,8 @@ double nopt::Optimizer::calcTargetValue(const Eigen::VectorXd& x) const {
     if (el.second->isEnabled()) {
       const auto cnt = dynamic_cast<nopt::NonLagrangeConstraint*>(el.second);
       if (cnt) {
+        // Non-Lagrange constraints are penalty terms: they belong to the
+        // objective, with recalculation enabled.
         result += el.second->f(x, true);
       }
     }
@@ -394,6 +445,8 @@ Eigen::VectorXd nopt::Optimizer::df(const Eigen::VectorXd& x) const {
       result += el.second->df(x);
     }
   }
+  // The rows of the fixed parameters are zeroed: they are not variables of the
+  // problem and must not move.
   for (const auto& el : _targets) {
     for (long index : el.second->getFixedParamIndices()) {
       long idx = el.second->getBeginIndex() + index;
@@ -403,6 +456,24 @@ Eigen::VectorXd nopt::Optimizer::df(const Eigen::VectorXd& x) const {
   return result;
 }
 
+// -----------------------------------------------------------------------------
+// Hessian of the whole Lagrangian at x.
+//
+// PERF: the contributions of the constraints are accumulated DIRECTLY into the
+// result matrix through Constraint::addD2F(). Previously every constraint
+// returned a freshly allocated full N x N matrix (32 kB for N = 64) which was
+// then read once more in order to be added; now the constraint writes only into
+// the small blocks of the objects it involves (7x7 per charged track, 3x3 per
+// vertex), so the memory traffic per constraint drops from ~192 kB to ~2 kB.
+//
+// The values are identical: the accumulation order is the same and the Lagrange
+// border rows are written at the same places.
+//
+// The rows and columns of the fixed parameters are replaced by the unit vector
+// at the end, exactly as before; this keeps the KKT matrix non-singular for the
+// fixed directions and lets classifyStationaryPoint() count them explicitly
+// through its "nFixed" argument.
+// -----------------------------------------------------------------------------
 Eigen::MatrixXd nopt::Optimizer::d2f(const Eigen::VectorXd& x) const {
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(_n, _n);
   for (const auto& el : _targets) {
@@ -413,7 +484,7 @@ Eigen::MatrixXd nopt::Optimizer::d2f(const Eigen::VectorXd& x) const {
   }
   for (const auto& el : _constraints) {
     if (el.second->isEnabled()) {
-      result += el.second->d2f(x);
+      el.second->addD2F(x, 1., &result);
     }
   }
   for (const auto& el : _targets) {
@@ -441,6 +512,10 @@ double nopt::Optimizer::getdxTHdx() const {
   return _dxTHdx;
 }
 
+// =============================================================================
+// Enabling / disabling of the constraints and the handling of the limits.
+// =============================================================================
+
 void nopt::Optimizer::enableConstraint(const std::string& name) noexcept(
     false) {
   auto it = _constraints.find(name);
@@ -449,6 +524,8 @@ void nopt::Optimizer::enableConstraint(const std::string& name) noexcept(
       it->second->enable();
       auto lc = dynamic_cast<nopt::LagrangeConstraint*>(it->second);
       if (lc) {
+        // An enabled Lagrange constraint adds one slot to the parameter vector
+        // for its multiplier.
         lc->setLambdaIndex(_n);
         _n += 1;
       }
@@ -491,6 +568,9 @@ void nopt::Optimizer::checkLimits(Eigen::VectorXd* x) const {
     }
   }
   if (flag) {
+    // A parameter was brought back into its limits by the "shake" of
+    // ParamContainer::checkLimits(): the multipliers no longer correspond to the
+    // current point, so they are reset to zero (cold restart).
     for (const auto& el : _constraints) {
       if (el.second->isEnabled()) {
         auto lc = dynamic_cast<nopt::LagrangeConstraint*>(el.second);
@@ -516,8 +596,7 @@ void nopt::Optimizer::updateInitialParams() {
 }
 
 // =============================================================================
-// Entry point: dispatch between the built-in Newton method (the default) and
-// the external algorithms of NLopt.
+// Entry point: dispatch between the two backends.
 // =============================================================================
 
 void nopt::Optimizer::optimize() {
@@ -537,7 +616,14 @@ void nopt::Optimizer::optimize() {
 }
 
 // =============================================================================
-// Shared tail of both backends.
+// Common tail of both backends.
+//
+// After the solver has returned, x contains the Lagrange multipliers at the
+// slot of every enabled constraint (the Newton backend reads them from the KKT
+// solution, the NLopt backend recovers them from the stationarity condition).
+// From this point the two paths are identical: onFitEnd() stores the final
+// parameters, the Hessian and the chi-square; K^{-1} gives the covariance; the
+// inertia of K gives the type of the stationary point.
 // =============================================================================
 
 void nopt::Optimizer::finalizeFit(const Eigen::VectorXd& x, long nIterDone) {
@@ -563,17 +649,24 @@ void nopt::Optimizer::finalizeFit(const Eigen::VectorXd& x, long nIterDone) {
 }
 
 // =============================================================================
-// Newton backend: the historical behaviour, unchanged.
+// Newton backend: the historical algorithm.
+//
+// One iteration is
+//     x <- x - K(x)^{-1} F(x),   F = (grad L, h),
+// i.e. a full, undamped Newton step on the bordered system, followed by the
+// projection of the limits and the wrapping of the periodical parameters.
 // =============================================================================
 
 void nopt::Optimizer::optimizeNewton() {
   Eigen::VectorXd x = getBeginParameterVector();
   onFitBegin(x);
 
+  // ---------------------------------------------------------------------------
   // Per-constraint scales: the violation of every equality constraint at the
   // starting point, |h_k(x0) - c_k|. They make the feasibility test
-  // dimensionless (a ratio r/scale) and independent of the units and of the
-  // number of constraints.
+  // dimensionless (a ratio r/scale) and independent of the units (GeV, GeV^2,
+  // cm) and of the number of constraints, i.e. of the hypothesis.
+  // ---------------------------------------------------------------------------
   std::unordered_map<std::string, double> residualScale;
   double maxInitialResidual = 0.;
   for (const auto& el : _constraints) {
@@ -584,11 +677,20 @@ void nopt::Optimizer::optimizeNewton() {
     residualScale.insert(std::make_pair(el.first, r));
     if (r > maxInitialResidual) maxInitialResidual = r;
   }
+  // A constraint satisfied at the starting point BY CONSTRUCTION (e.g. the
+  // momentum constraint of an intermediate particle whose initial
+  // four-momentum is the sum of the momenta of its decay products) has a zero
+  // or a round-off sized initial residual; it borrows the largest initial
+  // violation instead of defining a scale of its own.
   const double SCALE_REL_TOL = 1.e-8;
   for (auto& el : residualScale) {
-    if (el.second < SCALE_REL_TOL * maxInitialResidual) el.second = maxInitialResidual;
+    if (el.second < SCALE_REL_TOL * maxInitialResidual) {
+      el.second = maxInitialResidual;
+    }
   }
 
+  // Dimensionless feasibility measure: the maximum, over the enabled equality
+  // constraints, of |h_k(x) - c_k| / |h_k(x0) - c_k|.
   const auto scaledResidual =
       [this, &residualScale](const Eigen::VectorXd& xv) -> double {
     double result = 0.;
@@ -599,8 +701,13 @@ void nopt::Optimizer::optimizeNewton() {
       const double r = cnt->calcResidual(xv);
       const auto it = residualScale.find(el.first);
       const double scale = (residualScale.end() != it) ? it->second : 0.;
-      if (scale > 0.) { const double ratio = r / scale; if (ratio > result) result = ratio; }
-      else            { if (r > result) result = r; }
+      if (scale > 0.) {
+        const double ratio = r / scale;
+        if (ratio > result) result = ratio;
+      } else {
+        // No scale is available at all: fall back to the absolute test.
+        if (r > result) result = r;
+      }
     }
     return result;
   };
@@ -609,8 +716,13 @@ void nopt::Optimizer::optimizeNewton() {
   // the original implementation passed to the second call of calcTargetValue()
   // is exactly the value produced at the end of the previous iteration.
   double chi2Old = calcTargetValue(x);
+  // The previous iterate is kept for the early-exit test below. It must be
+  // declared OUTSIDE the loop, because it is compared with the new iterate.
+  Eigen::VectorXd xp;
+  int lastIter = _nIter;
 
   for (int i = 0; i < _nIter; ++i) {
+    xp = x;
     updateValues(x);
     x -= d2f(x).partialPivLu().solve(df(x));
     checkLimits(&x);
@@ -627,26 +739,47 @@ void nopt::Optimizer::optimizeNewton() {
       finalizeFit(x, i + 1);
       return;
     }
+
+    // -------------------------------------------------------------------------
+    // PERF: provably safe early exit.
+    //
+    // The map x -> x' = project(x - LU(d2f(x)) * df(x)) is a deterministic
+    // function of x alone: the cached values, the LU decomposition, the limit
+    // projection and the periodicity wrapping all depend on x only. If an
+    // iterate does not move at all, the next iteration reproduces it exactly,
+    // so the remaining budget can only burn CPU time. The state reported
+    // afterwards is bit-for-bit the same as after exhausting the budget (same x,
+    // same chi-square, same Hessian, same error code); only the reported number
+    // of iterations differs.
+    // -------------------------------------------------------------------------
+    if (0. == (x - xp).norm()) {
+      lastIter = i + 1;
+      break;
+    }
     chi2Old = chi2New;
   }
 
-  // No convergence within the iteration budget: report the state of the last
-  // iterate, exactly as before.
+  // No convergence: report the state of the last iterate. onFitEnd() has just
+  // stored d2f(x) into _finalHessian, so the Hessian is NOT built again (the
+  // older implementation called d2f(x) three times here).
   onFitEnd(x);
   _errorCode = 1;
   Eigen::VectorXd dx = calcDParams(x);
-  _dxTHdx = dx.dot(d2f(x) * dx);
-  _invHessian = d2f(x).inverse();
-  _iters = _nIter;
+  _dxTHdx = dx.dot(_finalHessian * dx);
+  _invHessian = _finalHessian.inverse();
+  _iters = lastIter;
 }
 
 // =============================================================================
-// Mapping between the compact vector of the free parameters and the full
-// parameter vector of this class.
+// Mapping between the compact vector of the free parameters (the one the
+// external solver sees) and the full parameter vector of this class.
 // =============================================================================
 
 void nopt::Optimizer::buildFreeMap(FreeMap* map) const {
   map->xBase = getBeginParameterVector();
+  // The Lagrange multipliers are not parameters of the external problem; they
+  // are set to zero so that the constraint contributions evaluated at xBase do
+  // not contain the meaningless (for the solver) products lambda * d2h.
   for (const auto& el : _constraints) {
     if (!el.second->isEnabled()) continue;
     const auto lc = dynamic_cast<nopt::LagrangeConstraint*>(el.second);
@@ -666,6 +799,12 @@ void nopt::Optimizer::buildFreeMap(FreeMap* map) const {
       double hi = hiRaw;
       double left = 0., right = 0.;
       if (el.second->getPeriod(j, &left, &right) && (right > left)) {
+        // A periodical parameter is defined modulo its period, therefore every
+        // representative of an equivalence class describes the same physics. The
+        // search box is narrowed to the single period which contains the
+        // measured value: this cannot exclude any physical configuration (the
+        // objective is exactly periodic) and makes the box small, which matters
+        // for the solvers that rely on it.
         const double period = right - left;
         const double ref = el.second->getInitialParameters()(j);
         const double wlo = std::max(loRaw, ref - 0.5 * period);
@@ -676,6 +815,8 @@ void nopt::Optimizer::buildFreeMap(FreeMap* map) const {
         }
       }
       if (lo > hi) {
+        // Contradictory limits: the parameter cannot be bounded and is handed
+        // to the solver as unbounded, which keeps the run going.
         lo = -std::numeric_limits<double>::infinity();
         hi = std::numeric_limits<double>::infinity();
       }
@@ -689,14 +830,25 @@ void nopt::Optimizer::buildFreeMap(FreeMap* map) const {
 void nopt::Optimizer::toFullParams(const FreeMap& map, const double* y,
                                    Eigen::VectorXd* xfull) const {
   *xfull = map.xBase;
-  for (std::size_t k = 0; k < map.indices.size(); ++k) {
-    (*xfull)(map.indices[k]) = y[k];
+  const std::vector<long>& idx = map.indices;
+  for (std::size_t k = 0; k < idx.size(); ++k) {
+    (*xfull)(idx[k]) = y[k];
   }
+  // The periodical parameters are wrapped relative to their measured values, so
+  // that an integer number of periods neither changes the four-momentum and
+  // trajectory formulas (the azimuthal angle enters them only through sin/cos)
+  // nor inflates the penalty term (which is evaluated relative to the measured
+  // value).
   checkPeriodical(xfull);
 }
 
 // =============================================================================
-// Objective and constraints in the form required by the external solver.
+// Objective and gradient in the form required by the external solver.
+//
+// NOTE: only the penalties and the chi-square of the measurements are included
+// here. The equality constraints are handed to the solver separately, through
+// the vector constraint callback, exactly as in the Newton backend where they
+// enter through the Lagrange multipliers.
 // =============================================================================
 
 double nopt::Optimizer::evalChi2(const Eigen::VectorXd& x) const {
@@ -735,6 +887,22 @@ Eigen::VectorXd nopt::Optimizer::evalChi2Grad(const Eigen::VectorXd& x) const {
   return result;
 }
 
+// -----------------------------------------------------------------------------
+// Recovery of the Lagrange multipliers after an external solver has finished.
+//
+// At the solution the stationarity condition reads
+//     grad(chi2) + A^T lambda = 0,
+// where A is the Jacobian of the enabled equality constraints with respect to
+// the FREE parameters. Multiplying from the left by A gives the normal equations
+//     (A A^T) lambda = -A grad(chi2).
+// The complete orthogonal decomposition is used so that a rank-deficient
+// Jacobian (e.g. two equivalent constraints) yields the minimum-norm solution
+// instead of a failure.
+//
+// This is what makes the covariance matrices and the local minimum test of the
+// NLopt backend identical to those of the Newton backend: both end up with the
+// same bordered matrix K, whose inverse is the covariance.
+// -----------------------------------------------------------------------------
 void nopt::Optimizer::recoverLagrangeMultipliers(
     const std::vector<nopt::Constraint*>& eqs, const FreeMap& map,
     Eigen::VectorXd* x) const {
@@ -762,6 +930,17 @@ void nopt::Optimizer::recoverLagrangeMultipliers(
 
 // =============================================================================
 // Callbacks of the external solver.
+//
+// They are static member functions because the C interface of NLopt requires
+// plain function pointers, while the implementation needs the private members
+// of Optimizer. The declarations in the header are unconditional; only the
+// definitions depend on NLopt.
+//
+// PERF: the context carries two reusable work buffers, xBuf (the full parameter
+// vector rebuilt from the compact one) and gBuf (one Jacobian row of a
+// constraint). Without them every callback invocation would allocate two
+// full-length Eigen vectors, and the solver invokes the callbacks at every trial
+// point of its line search.
 // =============================================================================
 
 #ifdef KFBASE_HAVE_NLOPT
@@ -769,28 +948,36 @@ void nopt::Optimizer::recoverLagrangeMultipliers(
 double nopt::Optimizer::nloptObjective(unsigned n, const double* y, double* grad,
                                        void* data) {
   CallbackData* ctx = static_cast<CallbackData*>(data);
-  Eigen::VectorXd x;
-  ctx->self->toFullParams(*(ctx->map), y, &x);
+  // The full parameter vector is rebuilt in the reusable buffer.
+  ctx->self->toFullParams(*(ctx->map), y, &ctx->xBuf);
   ++ctx->nevals;
   if (grad) {
-    const Eigen::VectorXd g = ctx->self->evalChi2Grad(x);
-    for (unsigned k = 0; k < n; ++k) grad[k] = g(ctx->map->indices[k]);
+    const Eigen::VectorXd g = ctx->self->evalChi2Grad(ctx->xBuf);
+    const std::vector<long>& idx = ctx->map->indices;
+    for (unsigned k = 0; k < n; ++k) grad[k] = g(idx[k]);
   }
-  return ctx->self->evalChi2(x);
+  return ctx->self->evalChi2(ctx->xBuf);
 }
 
 void nopt::Optimizer::nloptConstraint(unsigned m, double* result, unsigned n,
                                       const double* y, double* grad, void* data) {
   CallbackData* ctx = static_cast<CallbackData*>(data);
-  Eigen::VectorXd x;
-  ctx->self->toFullParams(*(ctx->map), y, &x);
+  ctx->self->toFullParams(*(ctx->map), y, &ctx->xBuf);
+  const std::vector<long>& idx = ctx->map->indices;
+  // NLopt expects the gradient of the i-th constraint in row-major order:
+  // grad[i * n + k] = d g_i / d y_k.
   for (unsigned i = 0; i < m; ++i) {
     const auto eq =
         dynamic_cast<nopt::EqualityLagrangeConstraint*>(ctx->eqs[i]);
-    result[i] = eq->calcSignedResidual(x);
+    result[i] = eq->calcSignedResidual(ctx->xBuf);
     if (grad) {
-      const Eigen::VectorXd d = eq->calcGradient(x);
-      for (unsigned k = 0; k < n; ++k) grad[i * n + k] = d(ctx->map->indices[k]);
+      // The Jacobian row is accumulated into the reusable buffer by the
+      // block-only addDH(): no full-length vector is allocated per constraint
+      // and the non-zero entries are written directly.
+      ctx->gBuf.setZero();
+      eq->addDH(ctx->xBuf, 1., &ctx->gBuf);
+      double* row = grad + i * n;
+      for (unsigned k = 0; k < n; ++k) row[k] = ctx->gBuf(idx[k]);
     }
   }
 }
@@ -803,6 +990,9 @@ void nopt::Optimizer::nloptConstraint(unsigned m, double* result, unsigned n,
 
 void nopt::Optimizer::optimizeNlopt() {
 #ifdef KFBASE_HAVE_NLOPT
+  // The enabled equality constraints, in a fixed order for the whole
+  // optimization. NonLagrangeConstraint objects are not passed to the solver:
+  // they are penalty terms and are already part of the objective.
   std::vector<nopt::Constraint*> eqs;
   for (const auto& el : _constraints) {
     if (!el.second->isEnabled()) continue;
@@ -817,12 +1007,18 @@ void nopt::Optimizer::optimizeNlopt() {
 
   const unsigned nfree = static_cast<unsigned>(map.indices.size());
   if (0 == nfree) {
+    // Nothing to minimize: the whole parameter vector is fixed and only the
+    // multipliers have to be recovered.
     Eigen::VectorXd x = map.xBase;
     recoverLagrangeMultipliers(eqs, map, &x);
     finalizeFit(x, 0);
     return;
   }
 
+  // Tolerances of the equality constraints. They mirror the dimensionless
+  // criterion of the Newton backend ("every constraint is reduced to the
+  // fraction tolerance of its own initial violation"), expressed as an absolute
+  // tolerance, because this is what the solver expects.
   std::vector<double> eqTol(eqs.size(), _tol);
   for (std::size_t i = 0; i < eqs.size(); ++i) {
     const auto eq = dynamic_cast<nopt::EqualityLagrangeConstraint*>(eqs[i]);
@@ -835,13 +1031,21 @@ void nopt::Optimizer::optimizeNlopt() {
   ctx.map = &map;
   ctx.eqs = eqs;
   ctx.nevals = 0;
+  // PERF: the two work buffers are allocated once per call of optimize() and
+  // are then reused by every callback invocation.
+  ctx.xBuf = Eigen::VectorXd::Zero(_n);
+  ctx.gBuf = Eigen::VectorXd::Zero(_n);
 
+  // nlopt::opt has no default constructor in some versions of the library and
+  // is not copyable, therefore the object is held through a pointer.
   std::unique_ptr<nlopt::opt> opt;
   switch (_algorithm) {
     case ALGO_NLOPT_SLSQP:
       opt.reset(new nlopt::opt(nlopt::LD_SLSQP, nfree));
       break;
     case ALGO_NLOPT_COBYLA:
+      // COBYLA is derivative-free: the "grad" argument of the callbacks stays
+      // null and the derivatives are obtained inside the library.
       opt.reset(new nlopt::opt(nlopt::LN_COBYLA, nfree));
       break;
     case ALGO_NLOPT_AUGLAG_LBFGS: {
@@ -864,14 +1068,26 @@ void nopt::Optimizer::optimizeNlopt() {
     if (!eqs.empty()) {
       opt->add_equality_mconstraint(nloptConstraint, &ctx, eqTol);
     }
+    // The budget is expressed in function evaluations; it is clamped to the
+    // range accepted by the library.
     const long maxEval = getMaxNumberOfEvaluations();
     opt->set_maxeval(static_cast<int>(std::min<long>(maxEval, 2000000000L)));
     opt->set_ftol_rel(_tol);
     opt->set_xtol_rel(_tol);
 
-    // Start from a feasible point: nlopt refuses to run if the starting values
-    // are outside the box, which happens for measured values beyond the track
-    // limits (pt > 1.1 GeV, |ctg theta| > 20).
+    // -------------------------------------------------------------------------
+    // Starting point: the current values of the free parameters, PROJECTED onto
+    // the allowed box.
+    //
+    // nlopt checks the starting point against the bounds before doing anything
+    // else and refuses to run if it is outside. The Newton backend never checks
+    // the starting point: checkLimits() is applied only to the points produced
+    // by the iterations, so a measured value outside the allowed range (which
+    // does happen for the tracks that the quality cuts used to reject) is
+    // silently kept. For the external solver the starting point has to be
+    // feasible: it is projected onto the box here. For every parameter that is
+    // already inside its limits this is a no-op.
+    // -------------------------------------------------------------------------
     std::vector<double> y(nfree);
     for (unsigned k = 0; k < nfree; ++k) {
       double v = map.xBase(map.indices[k]);
@@ -891,19 +1107,25 @@ void nopt::Optimizer::optimizeNlopt() {
         solverMsg = "the solver stopped at its budget of function evaluations";
       }
     } catch (const std::exception& e) {
-      // nlopt.hpp reports every NEGATIVE return code as an exception, so both
-      // a genuine failure and NLOPT_ROUNDOFF_LIMITED arrive here. The latter
-      // means "the iteration cannot improve the point any further at machine
-      // precision"; whether that result is acceptable is decided below from
+      // -----------------------------------------------------------------------
+      // nlopt.hpp reports every NEGATIVE return code as an exception, so both a
+      // genuine failure and NLOPT_ROUNDOFF_LIMITED arrive here. The latter means
+      // "the iteration cannot improve the point any further at the precision of
+      // the machine"; whether that result is acceptable is decided below from
       // the constraint residuals, exactly as in the Newton backend.
+      // -----------------------------------------------------------------------
       solverMsg = e.what();
       solverOk = (std::string::npos != solverMsg.find("roundoff"));
     }
 
+    // Reconstruct the full vector, recover the multipliers and run exactly the
+    // same finalization as the Newton backend.
     Eigen::VectorXd x;
     toFullParams(map, y.data(), &x);
     recoverLagrangeMultipliers(eqs, map, &x);
 
+    // The result is accepted when every equality constraint is satisfied to the
+    // dimensionless accuracy used by the Newton backend.
     bool feasible = true;
     for (std::size_t i = 0; i < eqs.size(); ++i) {
       const auto eq = dynamic_cast<nopt::EqualityLagrangeConstraint*>(eqs[i]);
@@ -916,6 +1138,8 @@ void nopt::Optimizer::optimizeNlopt() {
     if (solverOk && feasible) {
       finalizeFit(x, ctx.nevals);
     } else {
+      // Diagnostics of a NON-fatal condition: printed only when the switch is
+      // ON. The state written below is set identically in both cases.
       if (_externalWarnings) {
         std::cerr << "[kfbase] external optimizer did not converge";
         if (!solverMsg.empty()) std::cerr << ": " << solverMsg;
@@ -929,6 +1153,10 @@ void nopt::Optimizer::optimizeNlopt() {
       _iters = static_cast<int>(ctx.nevals);
     }
   } catch (const std::exception& e) {
+    // A failure while setting up the solver (a rejected bound, a rejected
+    // constraint list, ...). The object is never left in an undefined state: the
+    // initial parameters are reported and the error code says that the fit did
+    // not converge.
     if (_externalWarnings) {
       std::cerr << "[kfbase] external optimizer could not be started: "
                 << e.what() << std::endl;
@@ -941,6 +1169,8 @@ void nopt::Optimizer::optimizeNlopt() {
     _iters = 0;
   }
 #else
+  // The message below describes the CONFIGURATION of the library, not a
+  // per-event condition, therefore it is not affected by the diagnostics switch.
   std::cerr << "[WARNING] kfbase has been built without NLopt: falling back to "
             << "the built-in Newton method" << std::endl;
   optimizeNewton();
@@ -950,23 +1180,37 @@ void nopt::Optimizer::optimizeNlopt() {
 // =============================================================================
 // Per-target callbacks of the beginning and of the end of the fit.
 //
-// They MUST be defined here: they are declared in the header and are called by
+// Both MUST be defined here: they are declared in the header and are called by
 // optimizeNewton(), optimizeNlopt(), finalizeFit() and updateInitialParams().
-// Without these definitions the library refers to symbols that do not exist.
+// Without these definitions the library itself refers to symbols that do not
+// exist, which shows up as
+//     libkfbase_newtonian_opt.so: undefined reference to Optimizer::onFitBegin
+//     libkfbase_newtonian_opt.so: undefined reference to Optimizer::onFitEnd
+// at the link stage of any downstream executable.
 // =============================================================================
 
 void nopt::Optimizer::onFitBegin(const Eigen::VectorXd& x) {
+  // _initialOutputMomentum / _initialInputMomentum (and, for the vertex based
+  // objects, the "initial" vertex positions) of every target function are
+  // recomputed from the starting vector of parameters.
   for (auto& el : _targets) {
     el.second->onFitBegin(x);
   }
 }
 
 void nopt::Optimizer::onFitEnd(const Eigen::VectorXd& x) {
+  // Refresh the cached f / df of every target function so that the values
+  // reported by getTargetValue(name) and by getChiSquare(name) correspond to the
+  // final parameters. updateValues() is called at the BEGINNING of every
+  // iteration, so without this refresh the caches would still belong to the
+  // vector of parameters with which the last iteration was started.
   updateValues(x);
   for (auto& el : _targets) {
     el.second->setFinalParameters(x);
     el.second->onFitEnd(x);
   }
+  // The Lagrange multipliers of the final point are stored in their constraints
+  // so that getFinalLagrangeMultiplier() reports the fitted values.
   for (auto& el : _constraints) {
     if (el.second->isEnabled()) {
       auto lc = dynamic_cast<nopt::LagrangeConstraint*>(el.second);
@@ -979,6 +1223,10 @@ void nopt::Optimizer::onFitEnd(const Eigen::VectorXd& x) {
   _finalParams = x;
   _finalHessian = d2f(x);
 }
+
+// =============================================================================
+// Index bookkeeping after a constraint has been disabled.
+// =============================================================================
 
 void nopt::Optimizer::decIndicies(long index, long n) {
   for (auto& el : _targets) {
@@ -998,6 +1246,14 @@ void nopt::Optimizer::decIndicies(long index, long n) {
   }
 }
 
+// =============================================================================
+// The initial parameter vector.
+//
+// The blocks of the targets are taken from their "begin" parameters (which
+// already have the fixed entries replaced by their prescribed values); the
+// slots of the constraints receive their initial multipliers.
+// =============================================================================
+
 Eigen::VectorXd nopt::Optimizer::getBeginParameterVector() const {
   Eigen::VectorXd result(_n);
   for (const auto& el : _targets) {
@@ -1015,6 +1271,10 @@ Eigen::VectorXd nopt::Optimizer::getBeginParameterVector() const {
   }
   return result;
 }
+
+// =============================================================================
+// Constants and the remaining accessors.
+// =============================================================================
 
 double nopt::Optimizer::getConstant(const std::string& name) const {
   return _constants.at(name);
@@ -1053,6 +1313,12 @@ double nopt::Optimizer::getTolerance() const { return _tol; }
 
 long nopt::Optimizer::getMaxNumberOfIterations() const { return _nIter; }
 
+// =============================================================================
+// Recalculation of the indices of the constraints after a change of the set of
+// enabled objects: each constraint stores the set of parameter indices it
+// depends on, and that set changes when a target is fixed or released.
+// =============================================================================
+
 void nopt::Optimizer::prepare() {
   for (const auto& el : _targets) {
     el.second->updateIndices();
@@ -1061,6 +1327,14 @@ void nopt::Optimizer::prepare() {
     el.second->updateIndices();
   }
 }
+
+// =============================================================================
+// Refresh of the per-object caches at the given parameter vector.
+//
+// For the targets this fills _cur_f, _cur_df and _cur_d2f; for the equality
+// constraints only _cur_f and _cur_df, because their Hessian is not cached (it
+// is accumulated on demand into the optimizer's matrix).
+// =============================================================================
 
 void nopt::Optimizer::updateValues(const Eigen::VectorXd& x) {
   for (const auto& el : _targets) {

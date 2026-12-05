@@ -49,6 +49,20 @@ void nopt::Constraint::add(const nopt::TargetFunction* obj) {
   }
 }
 
+// -----------------------------------------------------------------------------
+// Default implementation of the "accumulate the Hessian" API: the full matrix
+// is evaluated (from the cache, since d2f() defaults to recalc = false) and
+// added to the caller's accumulator. This is exactly what the optimizer used to
+// do itself, therefore the behaviour of every constraint that does not override
+// the method is unchanged.
+// -----------------------------------------------------------------------------
+void nopt::Constraint::addD2F(const Eigen::VectorXd& x, double scale,
+                              Eigen::MatrixXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  *result += scale * d2f(x);
+}
+
 const std::unordered_map<std::string, const nopt::TargetFunction*>&
 nopt::Constraint::getTargets() const {
   return _targets;

@@ -64,14 +64,6 @@ const TVector3 &core::VertexParticle::getFinalInputVertex() const {
   return _finalInputVertex;
 }
 
-// -----------------------------------------------------------------------------
-// Default implementations of the "accumulate the second derivative of a vertex
-// component" API: the full matrix is evaluated and added to the caller's
-// accumulator. Mathematically identical to the historical pattern
-//     result += calcOutputD2VertexComponent(x, c);
-// and correct for every parametrisation. Block-local classes override these
-// methods to avoid the full N x N allocation.
-// -----------------------------------------------------------------------------
 void core::VertexParticle::addOutputD2VertexComponent(
     const Eigen::VectorXd& x, VERTEX_COMPONENT component,
     double scale, Eigen::MatrixXd* result) const {
@@ -86,6 +78,23 @@ void core::VertexParticle::addInputD2VertexComponent(
   if (!result) return;
   if (0. == scale) return;
   *result += scale * calcInputD2VertexComponent(x, component);
+}
+
+// Default: full-length vector. The block-local particles override it.
+void core::VertexParticle::addOutputDVertexComponent(
+    const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+    double scale, Eigen::VectorXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  *result += scale * calcOutputDVertexComponent(x, component);
+}
+
+void core::VertexParticle::addInputDVertexComponent(
+    const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+    double scale, Eigen::VectorXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  *result += scale * calcInputDVertexComponent(x, component);
 }
 
 void core::VertexParticle::onFitBegin(const Eigen::VectorXd& x) {

@@ -60,41 +60,62 @@ namespace kfbase {
       virtual double f(const Eigen::VectorXd&, bool = false) const override final;
       virtual Eigen::VectorXd df(const Eigen::VectorXd&, bool = false) const override final;
       virtual Eigen::MatrixXd d2f(const Eigen::VectorXd&, bool = false) const override final;
+      virtual void updateValue(const Eigen::VectorXd&) override final;
+      virtual void addD2F(const Eigen::VectorXd&, double,
+                          Eigen::MatrixXd*) const override final;
+
+      // -----------------------------------------------------------------------
+      // PERF: accumulation of the gradient of the constraint into a caller-owned
+      // vector.
+      //
+      // The gradient of an equality constraint has the same structure as its
+      // Hessian: it is non-zero only in the small blocks of the objects the
+      // constraint involves (7 entries per charged track, 4 per intermediate
+      // neutral particle, 3 per vertex). The historical implementation returned
+      // a freshly allocated full-length vector (N doubles) built by summing the
+      // full-length vectors returned by each particle, i.e. for a four-particle
+      // momentum constraint it performed five heap allocations of N doubles and
+      // touched ~4 kB of memory in order to produce three or four non-zero
+      // numbers.
+      //
+      // This method lets the constraint add scale * grad(h) straight into the
+      // caller's buffer:
+      //
+      //     scale = +1 : result += grad(h)
+      //     scale =  0 : no-op
+      //
+      // Its default implementation simply adds dh(x) and keeps every derived
+      // class correct; the concrete constraints of the library override it with
+      // a block-only accumulation. The public dh() is implemented on top of it,
+      // so both paths return identical vectors.
+      //
+      // This is the dominant cost of a general purpose solver such as SLSQP,
+      // which evaluates the Jacobian of the constraints at every trial point of
+      // its line search.
+      // -----------------------------------------------------------------------
+      void addDH(const Eigen::VectorXd& x, double scale,
+                 Eigen::VectorXd* result) const;
+
       //! An absolute residual of the constraint
-      /*!
-       * Returns |h(x) - c|; this is what the convergence test of the optimizer
-       * needs.
-       *
-       * @param x (vector of parameters)
-       */
       double calcResidual(const Eigen::VectorXd&) const;
       //! A SIGNED residual of the constraint
-      /*!
-       * calcResidual() drops the sign, which is exactly what the convergence
-       * test wants but not what an external solver needs: an equality is given
-       * to such a solver as "g(x) = 0", and the solver has to know on which side
-       * of the constraint surface the current point lies in order to know in
-       * which direction to move.
-       *
-       * This method returns h(x) - c without the absolute value and is purely
-       * additive: calcResidual() keeps its previous behaviour.
-       *
-       * @param x (vector of parameters)
-       */
       double calcSignedResidual(const Eigen::VectorXd&) const;
       //! A gradient (Jacobian) of the constraint
-      /*!
-       * dh() is protected because it is an implementation detail of the
-       * Lagrange machinery. An external optimizer, however, has to be given the
-       * Jacobian of every constraint in order to build its own linearization,
-       * and the optimizer of this library recovers the Lagrange multipliers from
-       * the stationarity condition, which also needs that Jacobian.
-       *
-       * This method exposes dh(x) without changing anything else.
-       *
-       * @param x (vector of parameters)
-       */
       Eigen::VectorXd calcGradient(const Eigen::VectorXd&) const;
+
+    protected:
+      //! Accumulate scale * d2h(x) into the caller's matrix
+      virtual void addD2H(const Eigen::VectorXd& x, double scale,
+                          Eigen::MatrixXd* result) const;
+      //! Accumulate scale * dh(x) into the caller's vector
+      /*!
+       * The per-constraint hook used by addDH(). The default evaluates the full
+       * dh(x) and scales it; the concrete constraints of the library override
+       * it with a block-only accumulation that never allocates.
+       */
+      virtual void addDHImpl(const Eigen::VectorXd& x, double scale,
+                             Eigen::VectorXd* result) const;
+
     private:
       //! A constraint value
       double _constraintValue;

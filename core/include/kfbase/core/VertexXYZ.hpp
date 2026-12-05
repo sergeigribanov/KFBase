@@ -15,10 +15,17 @@ namespace kfbase {
                                                        VERTEX_COMPONENT) const override final;
       virtual Eigen::MatrixXd calcD2CartesianCoordinate(const Eigen::VectorXd &,
                                                         VERTEX_COMPONENT) const override final;
-      // The parameters of this vertex ARE the Cartesian coordinates, and all
-      // three are linear in the parameters, so the second derivatives are
-      // identically zero for all components.
       virtual bool isD2VertexComponentZero(VERTEX_COMPONENT) const override final;
+      // The Cartesian coordinates ARE the parameters of this vertex, so the
+      // gradient of one coordinate is a single unit entry.
+      virtual void addDCartesianCoordinate(const Eigen::VectorXd &,
+                                           VERTEX_COMPONENT,
+                                           double, Eigen::VectorXd*) const override final;
+      // The second derivative is identically zero for all the components, so
+      // nothing has to be accumulated.
+      virtual void addD2CartesianCoordinate(const Eigen::VectorXd &,
+                                            VERTEX_COMPONENT,
+                                            double, Eigen::MatrixXd*) const override final;
     };
 
   }

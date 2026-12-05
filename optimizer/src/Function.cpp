@@ -78,6 +78,20 @@ void nopt::Function::updateValue(const Eigen::VectorXd& x) {
   _cur_d2f = this->d2f(x, true);
 }
 
+// -----------------------------------------------------------------------------
+// PERF: refresh only the value and the gradient.
+//
+// See the documentation in the header. Used by equality constraints, whose
+// Hessian is accumulated directly into the optimizer's matrix and therefore is
+// not cached: for them the three lines of updateValue() would allocate and fill
+// a full N x N matrix per call, which is the dominant memory traffic of the
+// whole fit.
+// -----------------------------------------------------------------------------
+void nopt::Function::updateValueNoHessian(const Eigen::VectorXd& x) {
+  _cur_f = this->f(x, true);
+  _cur_df = this->df(x, true);
+}
+
 double nopt::Function::getCurF() const {
   return _cur_f;
 }

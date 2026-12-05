@@ -65,7 +65,6 @@ void core::OutputVertexConstraint::setVertex(core::Vertex *vertex) {
 
 double core::OutputVertexConstraint::h(const Eigen::VectorXd& x) const {
   const auto it = getTargets().begin();
-  // !!! cast
   return static_cast<const core::VertexParticle *>(it->second)
     ->calcOutputVertexComponent(x, _component) -
     vertex_->calcCartesianCoordinate(x, _component);
@@ -73,34 +72,36 @@ double core::OutputVertexConstraint::h(const Eigen::VectorXd& x) const {
 
 Eigen::VectorXd core::OutputVertexConstraint::dh(const Eigen::VectorXd& x) const {
   Eigen::VectorXd result = Eigen::VectorXd::Zero(x.size());
-  const auto it = getTargets().begin();
-  // !!! cast
-  result += static_cast<const core::VertexParticle*>(it->second)
-    ->calcOutputDVertexComponent(x, _component);
-  result -= vertex_->calcDCartesianCoordinate(x, _component);
+  addDHImpl(x, 1., &result);
   return result;
+}
+
+void core::OutputVertexConstraint::addDHImpl(const Eigen::VectorXd& x,
+                                             double scale,
+                                             Eigen::VectorXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  const auto it = getTargets().begin();
+  static_cast<const core::VertexParticle*>(it->second)
+    ->addOutputDVertexComponent(x, _component, +scale, result);
+  vertex_->addDCartesianCoordinate(x, _component, -scale, result);
 }
 
 Eigen::MatrixXd core::OutputVertexConstraint::d2h(const Eigen::VectorXd& x) const {
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
-  const auto it = getTargets().begin();
-  // !!! cast
-  // The particle side is always evaluated: its second derivative is non-zero
-  // for every VertexParticle implementation actually used by the constraints
-  // (ChargedParticle has non-zero blocks for all three components).
-  static_cast<const core::VertexParticle*>(it->second)
-      ->addOutputD2VertexComponent(x, _component, +1., &result);
-  // ---------------------------------------------------------------------------
-  // PERF: VertexXYZ has an identically zero second derivative for all
-  // components, so the subtraction of the (all-zero) N x N matrix is skipped.
-  // This is mathematically a no-op, but saves an allocation and a memset of the
-  // full N x N matrix per call. For the remaining vertex parametrisations the
-  // "addD2CartesianCoordinate" method is invoked with an explicit sign -1; its
-  // default implementation falls back to the full-matrix path (and is therefore
-  // correct for e.g. VertexRhoPhiZ without any further code).
-  // ---------------------------------------------------------------------------
-  if (!vertex_->isD2VertexComponentZero(_component)) {
-    vertex_->addD2CartesianCoordinate(x, _component, -1., &result);
-  }
+  addD2H(x, 1., &result);
   return result;
+}
+
+void core::OutputVertexConstraint::addD2H(const Eigen::VectorXd& x,
+                                          double scale,
+                                          Eigen::MatrixXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  const auto it = getTargets().begin();
+  static_cast<const core::VertexParticle*>(it->second)
+      ->addOutputD2VertexComponent(x, _component, +scale, result);
+  if (!vertex_->isD2VertexComponentZero(_component)) {
+    vertex_->addD2CartesianCoordinate(x, _component, -scale, result);
+  }
 }

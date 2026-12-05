@@ -60,6 +60,34 @@ namespace kfbase {
        */
       virtual void add(const TargetFunction*);
       virtual void updateIndices() override;
+      // -----------------------------------------------------------------------
+      // PERF: accumulate the Hessian of the constraint into a caller-owned
+      // matrix.
+      //
+      // The optimizer builds the Hessian of the whole Lagrangian by summing the
+      // contributions of all objects:
+      //
+      //     result += constraint->d2f(x);
+      //
+      // Every such call hands over a FULL N x N matrix (N = 64 for the
+      // K_S K pi hypotheses, i.e. 32 kB), which the optimizer then reads once
+      // more in order to add it. Since a constraint of the kinematic fit only
+      // ever touches the small diagonal blocks of the objects it involves
+      // (7x7 per charged track, 3x3 or 4x4 per vertex / intermediate), the
+      // round trip through a full matrix is pure memory traffic and it is the
+      // dominant cost of an iteration.
+      //
+      // The method below lets the constraint write straight into "result":
+      //
+      //     scale = +1 : result += H
+      //     scale =  0 : no-op
+      //
+      // The default implementation simply adds d2f(x) and is therefore correct
+      // for every constraint; EqualityLagrangeConstraint overrides it with an
+      // implementation that never allocates the intermediate matrix.
+      // -----------------------------------------------------------------------
+      virtual void addD2F(const Eigen::VectorXd& x, double scale,
+                          Eigen::MatrixXd* result) const;
 
     protected:
       //! A const getter for unordered map of target functions
