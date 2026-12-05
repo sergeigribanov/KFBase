@@ -35,9 +35,9 @@ namespace nopt = kfbase::newtonian_opt;
 namespace core = kfbase::core;
 
 core::MomentumConstraint::MomentumConstraint(
-					     const std::string& name, core::MOMENT_COMPONENT component)
-  : nopt::EqualityLagrangeConstraint(name, 0.),
-    _component(component) {}
+    const std::string& name, core::MOMENT_COMPONENT component)
+    : nopt::EqualityLagrangeConstraint(name, 0.),
+      _component(component) {}
 
 core::MomentumConstraint::~MomentumConstraint() {}
 
@@ -70,24 +70,35 @@ Eigen::VectorXd core::MomentumConstraint::dh(const Eigen::VectorXd& x) const {
 Eigen::MatrixXd core::MomentumConstraint::d2h(const Eigen::VectorXd& x) const {
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
   // ---------------------------------------------------------------------------
-  // PERF: skip the contributions which are identically zero.
+  // PERF: the second derivatives are accumulated directly into the shared
+  // accumulator via the "add*" API.
   //
   // For a particle whose second derivative of the requested momentum component
   // is identically zero (ConstantMomentumParticle for all components,
   // ParticlePxPyPz and IntermediateNeutralParticle for px, py, pz), the
-  // corresponding calc{In,Out}putD2MomentumComponent() returns
-  // MatrixXd::Zero(x.size(), x.size()), i.e. adding or subtracting it is a
-  // no-op. Skipping the call removes an allocation and a memset of the full
-  // N x N matrix without changing a single value.
+  // corresponding contribution is skipped entirely - which was already done in
+  // the previous version.
+  //
+  // For the remaining particles the "add*" method is invoked with an explicit
+  // sign (+1 for the inputs, -1 for the outputs). Particles whose second
+  // derivative is entirely contained in their own parameter block - which
+  // covers all charged tracks of the CMD-3 hypotheses - override the "add*"
+  // methods with a block-only implementation, so no N x N temporary is
+  // allocated. For the rest (e.g. photons) the default implementation falls
+  // back to the full-matrix path, which is always correct.
+  //
+  // The values added to "result" are bit-for-bit identical to those of
+  //     result += calcInputD2MomentumComponent(x, _component);
+  //     result -= calcOutputD2MomentumComponent(x, _component);
   // ---------------------------------------------------------------------------
   for (const auto& el : inputs_) {
     if (!el->isInputD2MomentumComponentZero(_component)) {
-      result += el->calcInputD2MomentumComponent(x, _component);
+      el->addInputD2MomentumComponent(x, _component, +1., &result);
     }
   }
   for (const auto& el : outputs_) {
     if (!el->isOutputD2MomentumComponentZero(_component)) {
-      result -= el->calcOutputD2MomentumComponent(x, _component);
+      el->addOutputD2MomentumComponent(x, _component, -1., &result);
     }
   }
   return result;

@@ -35,8 +35,8 @@ namespace nopt = kfbase::newtonian_opt;
 namespace core = kfbase::core;
 
 core::InputVertexConstraint::InputVertexConstraint(const std::string& name,
-						   core::VERTEX_COMPONENT component)
-  : nopt::EqualityLagrangeConstraint(name), _component(component) {}
+                                                     core::VERTEX_COMPONENT component)
+    : nopt::EqualityLagrangeConstraint(name), _component(component) {}
 
 core::InputVertexConstraint::~InputVertexConstraint() {}
 
@@ -85,12 +85,14 @@ Eigen::MatrixXd core::InputVertexConstraint::d2h(const Eigen::VectorXd& x) const
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
   const auto it = getTargets().begin();
   // !!! cast
-  result += static_cast<const core::VertexParticle*>(it->second)
-    ->calcInputD2VertexComponent(x, _component);
+  static_cast<const core::VertexParticle*>(it->second)
+      ->addInputD2VertexComponent(x, _component, +1., &result);
   // PERF: the vertex side is skipped for the identically zero derivatives
-  // (VertexXYZ: all components). Mathematically a no-op.
+  // (VertexXYZ: all components). For the other vertex parametrisations the
+  // "addD2CartesianCoordinate" method is invoked with the explicit sign -1 and
+  // its default implementation falls back to the full-matrix path.
   if (!vertex_->isD2VertexComponentZero(_component)) {
-    result -= vertex_->calcD2CartesianCoordinate(x, _component);
+    vertex_->addD2CartesianCoordinate(x, _component, -1., &result);
   }
   return result;
 }

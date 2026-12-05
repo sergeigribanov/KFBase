@@ -101,6 +101,29 @@ namespace kfbase {
       virtual Eigen::MatrixXd
       calcInputD2VertexComponent(const Eigen::VectorXd &x,
                                  VERTEX_COMPONENT component) const = 0;
+
+      // -----------------------------------------------------------------------
+      // PERF: accumulation of the second derivative of a vertex component
+      // directly into a caller-owned matrix.
+      //
+      // Exactly the same reasoning as for addOutputD2MomentumComponent() in
+      // Particle: the full N x N matrix is allocated and zeroed to represent a
+      // small block (7 x 7 for a charged track, 4 x 4 for an intermediate
+      // neutral particle). The default implementation below keeps the
+      // historical full-matrix behaviour and is correct for every
+      // parametrisation; the block-local classes override it.
+      //
+      //     scale = +1 : result  +=  D2
+      //     scale = -1 : result  -=  D2
+      //     scale =  0 : no-op
+      // -----------------------------------------------------------------------
+      virtual void addOutputD2VertexComponent(
+          const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+          double scale, Eigen::MatrixXd* result) const;
+      virtual void addInputD2VertexComponent(
+          const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+          double scale, Eigen::MatrixXd* result) const;
+
       virtual void onFitBegin(const Eigen::VectorXd&) override;
       virtual void onFitEnd(const Eigen::VectorXd&) override;
      protected:
@@ -111,7 +134,7 @@ namespace kfbase {
       TVector3 _initialInputVertex;
       TVector3 _finalInputVertex;
     };
-  }  // namespace core
+  } // namespace core
 } // namespace kfbase
 
 #endif

@@ -64,6 +64,30 @@ const TVector3 &core::VertexParticle::getFinalInputVertex() const {
   return _finalInputVertex;
 }
 
+// -----------------------------------------------------------------------------
+// Default implementations of the "accumulate the second derivative of a vertex
+// component" API: the full matrix is evaluated and added to the caller's
+// accumulator. Mathematically identical to the historical pattern
+//     result += calcOutputD2VertexComponent(x, c);
+// and correct for every parametrisation. Block-local classes override these
+// methods to avoid the full N x N allocation.
+// -----------------------------------------------------------------------------
+void core::VertexParticle::addOutputD2VertexComponent(
+    const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+    double scale, Eigen::MatrixXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  *result += scale * calcOutputD2VertexComponent(x, component);
+}
+
+void core::VertexParticle::addInputD2VertexComponent(
+    const Eigen::VectorXd& x, VERTEX_COMPONENT component,
+    double scale, Eigen::MatrixXd* result) const {
+  if (!result) return;
+  if (0. == scale) return;
+  *result += scale * calcInputD2VertexComponent(x, component);
+}
+
 void core::VertexParticle::onFitBegin(const Eigen::VectorXd& x) {
   for (int i = core::MOMENT_X; i <= core::MOMENT_E; ++i) {
     _initialOutputMomentum[i] =
@@ -93,4 +117,3 @@ void core::VertexParticle::onFitEnd(const Eigen::VectorXd& x) {
         calcInputVertexComponent(x, static_cast<core::VERTEX_COMPONENT>(i));
   }
 }
-
