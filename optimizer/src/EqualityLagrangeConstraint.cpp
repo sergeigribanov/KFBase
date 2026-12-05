@@ -54,6 +54,18 @@ double nopt::EqualityLagrangeConstraint::calcResidual(const Eigen::VectorXd& x) 
   return std::fabs(h(x) - _constraintValue);
 }
 
+double nopt::EqualityLagrangeConstraint::calcSignedResidual(
+							    const Eigen::VectorXd& x) const {
+  // The same quantity as in calcResidual(), but with the sign preserved; see
+  // the documentation in the header.
+  return h(x) - _constraintValue;
+}
+
+Eigen::VectorXd nopt::EqualityLagrangeConstraint::calcGradient(
+							       const Eigen::VectorXd& x) const {
+  return dh(x);
+}
+
 double nopt::EqualityLagrangeConstraint::getConstraintValue() const {
   return _constraintValue;
 }
@@ -78,26 +90,11 @@ Eigen::MatrixXd nopt::EqualityLagrangeConstraint::d2f(
   if (!recalc) {
     return getCurD2F();
   }
-  // ---------------------------------------------------------------------------
-  // PERF. The original implementation allocated THREE N x N matrices:
-  //
-  //     Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size()); // 1
-  //     result = x(li) * d2h(x);     // d2h allocates (2); the assignment only
-  //                                  // re-evaluates into "result", and the
-  //                                  // previously zeroed "result" is thrown away
-  //
-  // The zeroed matrix was immediately overwritten, i.e. the alloc + the memset
-  // of 20 KB (for the 4-pion hypothesis) were pure waste. The product is now
-  // evaluated in place on the matrix returned by d2h:
-  //
-  //     Eigen::MatrixXd result = d2h(x);   // one allocation (inside d2h)
-  //     result *= x(li);                   // in-place scaling, no allocation
-  //
-  // The values are bit-for-bit identical: the same double-by-double product,
-  // only the order of "allocate" and "multiply" is changed. The border rows and
-  // columns are set exactly as before.
-  // ---------------------------------------------------------------------------
   const long li = getLambdaIndex();
+  // In-place scaling: the matrix returned by d2h() is used as the accumulator,
+  // so the allocation and the zero fill of a separate N x N matrix (which was
+  // immediately overwritten by the multiplication) are avoided. The values are
+  // bit-for-bit identical.
   Eigen::MatrixXd result = d2h(x);
   result *= x(li);
   Eigen::VectorXd tmpDh = dh(x);

@@ -43,6 +43,44 @@ namespace kfbase {
      */
     class Optimizer {
     public:
+      // -----------------------------------------------------------------------
+      // Available optimization algorithms.
+      //
+      // ALGO_NEWTON is the built-in method and the DEFAULT one: a Newton method
+      // applied to the bordered (KKT) system
+      //     [ H_xx  A^T ] [ dx   ]   [ -grad(L) ]
+      //     [  A     0  ] [ dlam ] = [ -h(x)     ],
+      // which is exactly the algorithm this library has always used. Its
+      // behaviour (including the handling of the parameter limits, of the
+      // periodical parameters and of the error codes) is unchanged.
+      //
+      // The other values select an external algorithm of the NLopt library
+      // applied to the mathematically equivalent problem
+      //     minimize chi2(x)   subject to   h(x) = 0,   lower <= x <= upper,
+      // where the equalities are the constraints which would have obtained a
+      // Lagrange multiplier in the Newton formulation. The problem is the same;
+      // only the numerical method of solving it differs.
+      //
+      // The NLopt based algorithms exist for ROBUSTNESS, not for speed: from a
+      // good starting point the Newton method needs a handful of iterations,
+      // while a general purpose solver performs many more evaluations of the
+      // chi-square, and one such evaluation dominates the cost of a fit.
+      //
+      // If the library has been compiled without NLopt, selecting one of the
+      // NLopt values prints a warning and falls back to ALGO_NEWTON, so the
+      // returned result is always defined.
+      // -----------------------------------------------------------------------
+      enum ALGORITHM {
+        //! built-in Newton method on the KKT system (default)
+        ALGO_NEWTON = 0,
+        //! NLopt: sequential least squares programming (gradient based)
+        ALGO_NLOPT_SLSQP = 1,
+        //! NLopt: COBYLA, linear approximations, no derivatives required
+        ALGO_NLOPT_COBYLA = 2,
+        //! NLopt: augmented Lagrangian with LBFGS as the inner solver
+        ALGO_NLOPT_AUGLAG_LBFGS = 3
+      };
+
       //! A constructor
       /*!
        * @param nIter (maximum number of iterations)
@@ -94,6 +132,33 @@ namespace kfbase {
       double getdxTHdx() const;
       long getMaxNumberOfIterations() const;
       double getTolerance() const;
+      //! An optimization algorithm getter
+      ALGORITHM getAlgorithm() const;
+      //! An optimization algorithm setter
+      /*!
+       * Selects the algorithm which is used by optimize(). The default value is
+       * ALGO_NEWTON, i.e. the behaviour of any existing code is unchanged.
+       *
+       * The method may be called at any time before optimize(); it affects only
+       * the next (and all the following) calls of optimize().
+       *
+       * @param algorithm (algorithm)
+       */
+      void setAlgorithm(ALGORITHM);
+      //! A getter for the budget of the external optimizer
+      /*!
+       * NLopt counts FUNCTION EVALUATIONS, not iterations, so its budget cannot
+       * be expressed by getMaxNumberOfIterations(). If the value has not been
+       * set explicitly, it is derived from the number of iterations as
+       *     max(100, 20 * getMaxNumberOfIterations()).
+       */
+      long getMaxNumberOfEvaluations() const;
+      //! A setter for the budget of the external optimizer
+      /*!
+       * @param maxEval (maximum number of function evaluations; a value <= 0
+       *        restores the automatic choice)
+       */
+      void setMaxNumberOfEvaluations(long);
       //! A getter for initial parameters of a target function
       /*!
        * @param name (target function name)
@@ -190,6 +255,49 @@ namespace kfbase {
       void updateValues(const Eigen::VectorXd&);
 
     private:
+      //! A compact description of the minimization problem handed to NLopt
+      /*!
+       * An external solver works with the vector of the FREE parameters only:
+       * the Lagrange multipliers are not parameters of that problem at all, and
+       * the fixed parameters never move. This structure stores the mapping
+       * between the compact vector "y" (as seen by the solver) and the full
+       * parameter vector "x" of this class.
+       */
+      struct FreeMap {
+        //! full-vector indices of the free parameters, in the order of "y"
+        std::vector<long> indices;
+        //! lower bounds of the free parameters (as seen by the solver)
+        std::vector<double> lower;
+        //! upper bounds of the free parameters (as seen by the solver)
+        std::vector<double> upper;
+        //! full vector with the fixed parameters at their begin values and the
+        //! Lagrange multipliers set to zero
+        Eigen::VectorXd xBase;
+      };
+
+      //! Data passed to the external optimizer through its "void*" argument
+      /*!
+       * The C interface of NLopt requires plain function pointers, therefore
+       * the callbacks are static member functions and all the context they
+       * need is carried by this structure.
+       *
+       * The structure is declared UNCONDITIONALLY (not under an #ifdef) on
+       * purpose: the definition of the class must be token-identical in every
+       * translation unit, otherwise it would be an ODR violation. It contains
+       * no NLopt types, so its declaration never requires the NLopt headers;
+       * only the definitions of the callbacks in the .cpp file are conditional.
+       */
+      struct CallbackData {
+        //! the object whose problem is being solved
+        Optimizer* self;
+        //! mapping between the compact and the full parameter vectors
+        const FreeMap* map;
+        //! the enabled equality constraints, in a fixed order
+        std::vector<Constraint*> eqs;
+        //! number of objective evaluations performed by the solver
+        long nevals;
+      };
+
       //! A method used to claculate target value
       /*!
        * @param x (vector of parameters)
@@ -243,6 +351,60 @@ namespace kfbase {
        * @param x (vector of parameters)
        */
       void onFitEnd(const Eigen::VectorXd&);
+
+      // -----------------------------------------------------------------------
+      // Helpers of the optimization backends.
+      //
+      // Both backends finish with exactly the same set of operations:
+      //     onFitEnd(x)  ->  K = _finalHessian  ->  _invHessian, _dxTHdx,
+      //     classification of the stationary point  ->  _errorCode,
+      // where x contains the Lagrange multiplier at the slot of every enabled
+      // constraint. The Newton backend obtains the multipliers from the KKT
+      // solution, the NLopt backend recovers them from the stationarity
+      // condition; this is why the covariance matrices and the local minimum
+      // test are identical for both algorithms.
+      // -----------------------------------------------------------------------
+      //! The built-in Newton method (the historical behaviour)
+      void optimizeNewton();
+      //! The NLopt based backend
+      void optimizeNlopt();
+      //! Builds the mapping between the free parameters and the full vector
+      void buildFreeMap(FreeMap*) const;
+      //! Reconstructs the full parameter vector from the compact one
+      void toFullParams(const FreeMap&, const double*, Eigen::VectorXd*) const;
+      //! chi-square only (without the Lagrange terms) - the solver objective
+      double evalChi2(const Eigen::VectorXd&) const;
+      //! Gradient of the chi-square (without the Lagrange terms)
+      Eigen::VectorXd evalChi2Grad(const Eigen::VectorXd&) const;
+      //! Recovers the Lagrange multipliers from the stationarity condition
+      /*!
+       * Solves A^T * lambda = -grad(chi2) in the least squares sense, where A
+       * is the Jacobian of the enabled equality constraints with respect to the
+       * free parameters.
+       *
+       * @param eqs (enabled equality constraints, in a fixed order)
+       *
+       * @param map (mapping between the compact and the full vectors)
+       *
+       * @param x (full parameter vector at the solution; the recovered
+       *        multipliers are written into it)
+       */
+      void recoverLagrangeMultipliers(const std::vector<Constraint*>&,
+                                      const FreeMap&, Eigen::VectorXd*) const;
+      //! Common tail of both backends: Hessian, covariance, error code
+      /*!
+       * @param x (full parameter vector with the Lagrange multipliers)
+       *
+       * @param nIterDone (number of iterations / evaluations performed)
+       */
+      void finalizeFit(const Eigen::VectorXd&, long);
+
+      //! The objective callback of the external solver
+      static double nloptObjective(unsigned, const double*, double*, void*);
+      //! The vector-of-equalities callback of the external solver
+      static void nloptConstraint(unsigned, double*, unsigned, const double*,
+                                  double*, void*);
+
       //! A total number of parameters for enabled objects
       long _n;
       //! A maximum number of iterations
@@ -268,8 +430,12 @@ namespace kfbase {
       //! Final Parameters
       Eigen::VectorXd _finalParams;
       Eigen::MatrixXd _finalHessian;
+      //! The selected optimization algorithm
+      ALGORITHM _algorithm;
+      //! Budget of an external optimizer, in function evaluations (<= 0: auto)
+      long _maxEval;
     };
-  }  // namespace newtonian_opt
+  } // namespace newtonian_opt
 } // namespace kfbase
 
 #endif

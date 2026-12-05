@@ -170,6 +170,43 @@ namespace kfbase {
        */
       void releaseParameter(long);
 
+      // -----------------------------------------------------------------------
+      // Bounds / period queries.
+      //
+      // The lower and upper limits were stored in private maps and the only
+      // consumer was checkLimits(), which needs the whole vector at once. An
+      // external optimizer (see Optimizer::setAlgorithm()) imposes the limits
+      // itself and therefore has to know them parameter by parameter. The three
+      // const getters below expose the already stored data WITHOUT changing
+      // anything that the existing code does: they never throw, and they report
+      // "no limit" by an infinite value and "no period" by returning false.
+      // -----------------------------------------------------------------------
+      //! A lower limit getter
+      /*!
+       * @param index (index of parameter in container)
+       *
+       * @return the lower limit, or -infinity if the parameter has none
+       */
+      double getLowerLimit(long) const;
+      //! An upper limit getter
+      /*!
+       * @param index (index of parameter in container)
+       *
+       * @return the upper limit, or +infinity if the parameter has none
+       */
+      double getUpperLimit(long) const;
+      //! A period getter
+      /*!
+       * @param index (index of parameter in container)
+       *
+       * @param left (output: left limit of the period, may be null)
+       *
+       * @param right (output: right limit of the period, may be null)
+       *
+       * @return true if the parameter is periodical, false otherwise
+       */
+      bool getPeriod(long, double*, double*) const;
+
     protected:
       //! A vector of initial parameters
       Eigen::VectorXd _xInitial;
@@ -187,7 +224,7 @@ namespace kfbase {
       //! A set of fixed parameters
       std::set<long> _fixedParams;
     };
-  }  // namespace newtonian_opt
+  } // namespace newtonian_opt
 } // namespace kfbase
 
 #endif

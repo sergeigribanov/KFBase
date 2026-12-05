@@ -104,6 +104,11 @@ namespace kfbase {
       const Eigen::VectorXd &getVertexFinalParams(const std::string &) const;
       //! A getter for a particle inverse error matrix
       /*!
+       * This method returns the inverse covariance matrix of the INPUT
+       * (measured) parameters of the particle, i.e. the matrix which defines
+       * the chi-square contribution of that particle. It has nothing to do
+       * with the errors of the fit.
+       *
        * @param particleName (particle name)
        */
       const Eigen::MatrixXd& getParticleInverseCovarianceMatrix(const std::string&) const;
@@ -146,6 +151,52 @@ namespace kfbase {
       Particle *getParticle(const std::string &) const;
       Vertex* getVertex(const std::string&) const;
       Eigen::Matrix3d evalParticleInvCovMatrixPxPyPz(const std::string&) const;
+
+      // -----------------------------------------------------------------------
+      // Selection of the optimization algorithm.
+      //
+      // These methods are pass-through to the optimizer. The default value,
+      // ALGO_NEWTON, is the method this library has always used (Newton
+      // iterations on the bordered KKT system), so any existing code keeps its
+      // behaviour without a single change. The other values select an external
+      // algorithm of the NLopt library applied to the mathematically equivalent
+      // problem "minimize chi2 subject to the equality constraints and the
+      // parameter bounds".
+      //
+      // The external algorithms are meant for ROBUSTNESS (bad starting points,
+      // events where the Newton method fails), not for speed: a general purpose
+      // solver performs many more evaluations of the chi-square, and one such
+      // evaluation dominates the cost of a fit.
+      //
+      // The covariance matrices and the second order (local minimum) test are
+      // identical for all the algorithms: after the external solver returns, the
+      // Lagrange multipliers are recovered from the stationarity condition and
+      // exactly the same bordered Hessian is built.
+      //
+      // If the library has been compiled without NLopt, any value other than
+      // ALGO_NEWTON prints a warning and falls back to the Newton method.
+      // -----------------------------------------------------------------------
+      //! An optimization algorithm setter
+      /*!
+       * @param algorithm (algorithm)
+       */
+      void setOptimizationAlgorithm(
+          kfbase::newtonian_opt::Optimizer::ALGORITHM);
+      //! An optimization algorithm getter
+      kfbase::newtonian_opt::Optimizer::ALGORITHM getOptimizationAlgorithm() const;
+      //! A setter for the budget of the external optimizer
+      /*!
+       * The external solvers count FUNCTION EVALUATIONS, not iterations, so
+       * their budget cannot be expressed by setMaxNumberOfIterations(). A
+       * non-positive value restores the automatic choice
+       * max(100, 20 * getMaxNumberOfIterations()).
+       *
+       * @param maxEval (maximum number of function evaluations)
+       */
+      void setMaxNumberOfEvaluations(long);
+      //! A getter for the budget of the external optimizer
+      long getMaxNumberOfEvaluations() const;
+
       void setMaxNumberOfIterations(long);
       void setTolerance(double);
       //! A method that used to add a constant
@@ -220,7 +271,7 @@ namespace kfbase {
       //! A CCGO optimizer object
       kfbase::newtonian_opt::Optimizer _opt;
     };
-  }  // namespace core
+  } // namespace core
 } // namespace kfbase
 
 #endif

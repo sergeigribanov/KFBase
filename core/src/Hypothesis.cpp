@@ -62,7 +62,7 @@ double core::Hypothesis::getChiSquare() const {
 double core::Hypothesis::getdxTHdx() const {return _opt.getdxTHdx();}
 
 double core::Hypothesis::getChiSquare(
-				      const std::set<std::string>& names) const {
+    const std::set<std::string>& names) const {
   return _opt.getTargetValue(names);
 }
 
@@ -93,19 +93,19 @@ double core::Hypothesis::getInitialLagrangeMultiplier(const std::string &constra
 }
 
 double core::Hypothesis::getFinalLagrangeMultiplier(
-						    const std::string &constraintName) const {
+    const std::string &constraintName) const {
   return dynamic_cast<nopt::LagrangeConstraint *>(
-						  _constraints.at(constraintName))
-    ->getLambdaFinal();
+             _constraints.at(constraintName))
+      ->getLambdaFinal();
 }
 
 const Eigen::MatrixXd& core::Hypothesis::getParticleInverseCovarianceMatrix(
-									    const std::string& particleName) const {
+    const std::string& particleName) const {
   return _particles.at(particleName)->getInverseCovarianceMatrix();
 }
 
 const Eigen::MatrixXd &core::Hypothesis::getVertexInverseCovarianceMatrix(
-									  const std::string &vertexName) const {
+    const std::string &vertexName) const {
   return vertices_.at(vertexName)->getInverseCovarianceMatrix();
 }
 
@@ -115,12 +115,12 @@ core::Hypothesis::getInitialMomentum(const std::string &particleName) const {
 }
 
 const TLorentzVector& core::Hypothesis::getFinalMomentum(
-							 const std::string& particleName) const {
+    const std::string& particleName) const {
   return _particles.at(particleName)->getFinalMomentum();
 }
 
 TLorentzVector core::Hypothesis::getInitialMomentum(
-						    const std::set<std::string>& particleNames) const {
+    const std::set<std::string>& particleNames) const {
   TLorentzVector result;
   for (const auto& name : particleNames) {
     result += _particles.at(name)->getInitialMomentum();
@@ -129,7 +129,7 @@ TLorentzVector core::Hypothesis::getInitialMomentum(
 }
 
 TLorentzVector core::Hypothesis::getFinalMomentum(
-						  const std::set<std::string>& particleNames) const {
+    const std::set<std::string>& particleNames) const {
   TLorentzVector result;
   for (const auto& name : particleNames) {
     result += _particles.at(name)->getFinalMomentum();
@@ -138,7 +138,7 @@ TLorentzVector core::Hypothesis::getFinalMomentum(
 }
 
 void core::Hypothesis::setInitialParticleParams(const std::string& name,
-						const Eigen::VectorXd& x) {
+                                                  const Eigen::VectorXd& x) {
   _particles.at(name)->setInitialParameters(x);
 }
 
@@ -153,7 +153,7 @@ void core::Hypothesis::setParticleInverseCovarianceMatrix(const std::string &nam
 }
 
 void core::Hypothesis::setVertexInverseCovarianceMatrix(
-							const std::string &name, const Eigen::MatrixXd &matrix) {
+    const std::string &name, const Eigen::MatrixXd &matrix) {
   vertices_.at(name)->setInverseCovarianceMatrix(matrix);
 }
 
@@ -227,7 +227,7 @@ void core::Hypothesis::addConstant(const std::string& name, double value) {
 }
 
 void core::Hypothesis::addParticleToConstraint(
-					       const std::string& particleName, const std::string& constraintName) {
+    const std::string& particleName, const std::string& constraintName) {
   _opt.addTargetToConstraint(particleName, constraintName);
 }
 
@@ -236,7 +236,7 @@ int core::Hypothesis::getNumberOfEnabledConstraints() const {
 }
 
 bool core::Hypothesis::isConstraintEnabled(
-					   const std::string& constraintName) const {
+    const std::string& constraintName) const {
   return _opt.isConstraintEnabled(constraintName);
 }
 
@@ -256,6 +256,31 @@ void core::Hypothesis::setTolerance(double tolerance) {
   _opt.setTolerance(tolerance);
 }
 
+// -----------------------------------------------------------------------------
+// Pass-through methods of the optimizer selection. They exist so that the user
+// code does not have to know that the optimizer is a private member: the
+// hypothesis is the natural place to ask for "which numerical method should be
+// used". The default is ALGO_NEWTON, so nothing changes until one of the other
+// values is requested explicitly.
+// -----------------------------------------------------------------------------
+void core::Hypothesis::setOptimizationAlgorithm(
+    kfbase::newtonian_opt::Optimizer::ALGORITHM algorithm) {
+  _opt.setAlgorithm(algorithm);
+}
+
+kfbase::newtonian_opt::Optimizer::ALGORITHM
+core::Hypothesis::getOptimizationAlgorithm() const {
+  return _opt.getAlgorithm();
+}
+
+void core::Hypothesis::setMaxNumberOfEvaluations(long maxEval) {
+  _opt.setMaxNumberOfEvaluations(maxEval);
+}
+
+long core::Hypothesis::getMaxNumberOfEvaluations() const {
+  return _opt.getMaxNumberOfEvaluations();
+}
+
 void core::Hypothesis::prepare() {
   _opt.prepare();
 }
@@ -269,21 +294,19 @@ const TVector3 &core::Hypothesis::getFinalVertex(const std::string& vertexName) 
 }
 
 Eigen::Matrix3d core::Hypothesis::evalParticleInvCovMatrixPxPyPz(
-								 const std::string &particleName) const {
+    const std::string &particleName) const {
   // ---------------------------------------------------------------------------
-  // BUG FIX. The inverse covariance matrix of the fitted (px, py, pz) of a
-  // particle is NOT a block of the Hessian of the fit: a block of the Hessian
-  // is the CONDITIONAL information matrix (all the other parameters held fixed),
+  // The inverse covariance matrix of the fitted (px, py, pz) of a particle is
+  // NOT a block of the Hessian of the fit: a block of the Hessian is the
+  // CONDITIONAL information matrix (all the other parameters held fixed),
   // whereas the errors of the fit are described by the MARGINAL covariance
   // matrix, i.e. by the corresponding block of the matrix which is inverse to
   // the full Hessian. The contribution of the constraints lives in the rows and
-  // columns of the Lagrange multipliers and is completely absent from a block
-  // of the Hessian. Since d2(chi2) = 2 * (inverse covariance), the full
-  // covariance matrix of the fitted parameters is 2 * (inverse Hessian).
-  //
-  // The propagation of errors to (px, py, pz) - which in general are not the
-  // parameters of the particle - is done inside
-  // Particle::evalPxPyPzInvCovMatrix().
+  // columns of the Lagrange multipliers and is absent from a block of the
+  // Hessian. Since d2(chi2) = 2 * (inverse covariance), the full covariance
+  // matrix of the fitted parameters is 2 * (inverse Hessian); the propagation of
+  // errors to (px, py, pz), which in general are not the parameters of the
+  // particle, is done inside Particle::evalPxPyPzInvCovMatrix().
   // ---------------------------------------------------------------------------
   const Eigen::MatrixXd& invH = _opt.getInvHessian();
   const Eigen::VectorXd& x = _opt.getFinalParameters();
