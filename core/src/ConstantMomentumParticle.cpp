@@ -5,7 +5,7 @@ using namespace kfbase::core;
 ConstantMomentumParticle::ConstantMomentumParticle(const std::string &name,
                                                    double energy,
                                                    const Eigen::Vector3d &p)
-    : Particle(name, 4, 0.) {
+  : Particle(name, 4, 0.) {
   fixParameter(0, p(0));
   fixParameter(1, p(1));
   fixParameter(2, p(2));
@@ -14,10 +14,17 @@ ConstantMomentumParticle::ConstantMomentumParticle(const std::string &name,
 
 ConstantMomentumParticle::~ConstantMomentumParticle() {}
 
+bool ConstantMomentumParticle::isOutputD2MomentumComponentZero(
+							       MOMENT_COMPONENT) const {
+  // calcOutputD2MomentumComponent() returns MatrixXd::Zero(x.size(), x.size())
+  // for every component; skipping the call adds/subtracts nothing.
+  return true;
+}
+
 double ConstantMomentumParticle::calcOutputMomentumComponent(const Eigen::VectorXd& x,
                                                              MOMENT_COMPONENT component) const {
   double result = 0;
-const long bi = getBeginIndex();
+  const long bi = getBeginIndex();
   switch (component) {
   case MOMENT_X:
     result = x(bi);
@@ -56,7 +63,8 @@ Eigen::MatrixXd ConstantMomentumParticle::calcOutputD2MomentumComponent(const Ei
   return Eigen::MatrixXd::Zero(x.size(), x.size());
 }
 
-Eigen::MatrixXd ConstantMomentumParticle::calcInputD2MomentumComponent(const Eigen::VectorXd &x,
-                                                                       MOMENT_COMPONENT component) const {
+Eigen::MatrixXd
+ConstantMomentumParticle::calcInputD2MomentumComponent(const Eigen::VectorXd &x,
+                                                       MOMENT_COMPONENT component) const {
   return calcOutputD2MomentumComponent(x, component);
 }

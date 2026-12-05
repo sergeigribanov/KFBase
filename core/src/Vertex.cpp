@@ -3,9 +3,14 @@
 using namespace kfbase::core;
 
 Vertex::Vertex(const std::string &name)
-    : kfbase::newtonian_opt::TargetFunction(name, 3) {}
+  : kfbase::newtonian_opt::TargetFunction(name, 3) {}
 
 Vertex::~Vertex() {}
+
+bool Vertex::isD2VertexComponentZero(VERTEX_COMPONENT) const {
+  // Default: the second derivative has to be computed.
+  return false;
+}
 
 const TVector3 &Vertex::getInitialXYZ() const { return initialXYZ_; }
 

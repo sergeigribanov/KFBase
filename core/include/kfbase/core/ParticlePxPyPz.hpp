@@ -41,17 +41,22 @@ namespace kfbase {
       ParticlePxPyPz(const std::string&, double);
       virtual ~ParticlePxPyPz();
       virtual double calcOutputMomentumComponent(const Eigen::VectorXd&,
-                                           kfbase::core::MOMENT_COMPONENT) const override final;
+						 kfbase::core::MOMENT_COMPONENT) const override final;
       virtual double calcInputMomentumComponent(const Eigen::VectorXd &,
-                                                 kfbase::core::MOMENT_COMPONENT) const override final;
+						kfbase::core::MOMENT_COMPONENT) const override final;
       virtual Eigen::VectorXd calcOutputDMomentumComponent(const Eigen::VectorXd&,
-                                                     kfbase::core::MOMENT_COMPONENT) const override final;
+							   kfbase::core::MOMENT_COMPONENT) const override final;
       virtual Eigen::VectorXd calcInputDMomentumComponent(const Eigen::VectorXd &,
                                                           kfbase::core::MOMENT_COMPONENT) const override final;
       virtual Eigen::MatrixXd calcOutputD2MomentumComponent(const Eigen::VectorXd&,
                                                             kfbase::core::MOMENT_COMPONENT) const override final;
       virtual Eigen::MatrixXd calcInputD2MomentumComponent(const Eigen::VectorXd &,
                                                            kfbase::core::MOMENT_COMPONENT) const override final;
+      // px, py and pz ARE the parameters of this particle (they are linear in
+      // the parameters), so their second derivatives with respect to the
+      // parameters are identically zero. Only the second derivative of the
+      // energy is non-zero.
+      virtual bool isOutputD2MomentumComponentZero(kfbase::core::MOMENT_COMPONENT) const override final;
     };
   } // namespace core
 } // namespace kfbase

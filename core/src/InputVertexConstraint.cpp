@@ -35,8 +35,8 @@ namespace nopt = kfbase::newtonian_opt;
 namespace core = kfbase::core;
 
 core::InputVertexConstraint::InputVertexConstraint(const std::string& name,
-                                                     core::VERTEX_COMPONENT component)
-    : nopt::EqualityLagrangeConstraint(name), _component(component) {}
+						   core::VERTEX_COMPONENT component)
+  : nopt::EqualityLagrangeConstraint(name), _component(component) {}
 
 core::InputVertexConstraint::~InputVertexConstraint() {}
 
@@ -86,7 +86,11 @@ Eigen::MatrixXd core::InputVertexConstraint::d2h(const Eigen::VectorXd& x) const
   const auto it = getTargets().begin();
   // !!! cast
   result += static_cast<const core::VertexParticle*>(it->second)
-      ->calcInputD2VertexComponent(x, _component);
-  result -= vertex_->calcD2CartesianCoordinate(x, _component);
+    ->calcInputD2VertexComponent(x, _component);
+  // PERF: the vertex side is skipped for the identically zero derivatives
+  // (VertexXYZ: all components). Mathematically a no-op.
+  if (!vertex_->isD2VertexComponentZero(_component)) {
+    result -= vertex_->calcD2CartesianCoordinate(x, _component);
+  }
   return result;
 }

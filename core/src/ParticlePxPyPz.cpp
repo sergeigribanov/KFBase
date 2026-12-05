@@ -39,8 +39,15 @@ core::ParticlePxPyPz::ParticlePxPyPz(const std::string& name, double mass) :
 
 core::ParticlePxPyPz::~ParticlePxPyPz() {}
 
+bool core::ParticlePxPyPz::isOutputD2MomentumComponentZero(
+							   core::MOMENT_COMPONENT component) const {
+  // calcOutputD2MomentumComponent() returns an all-zero matrix for px, py and
+  // pz (they are linear in the parameters) and a non-zero block for the energy.
+  return (core::MOMENT_E != component);
+}
+
 double core::ParticlePxPyPz::calcOutputMomentumComponent(
-    const Eigen::VectorXd& x, core::MOMENT_COMPONENT component) const {
+							 const Eigen::VectorXd& x, core::MOMENT_COMPONENT component) const {
   const long bi = getBeginIndex();
   double result = 0;
   switch (component) {
@@ -55,7 +62,7 @@ double core::ParticlePxPyPz::calcOutputMomentumComponent(
     break;
   case core::MOMENT_E:
     result = std::sqrt(x(bi) * x(bi) + x(bi + 1) * x(bi + 1) +
-		       x(bi + 2) * x(bi + 2) + getMass() * getMass());
+                       x(bi + 2) * x(bi + 2) + getMass() * getMass());
     break;
   }
   return result;
@@ -126,6 +133,6 @@ Eigen::MatrixXd core::ParticlePxPyPz::calcOutputD2MomentumComponent(const Eigen:
 }
 
 Eigen::MatrixXd core::ParticlePxPyPz::calcInputD2MomentumComponent(
-    const Eigen::VectorXd &x, core::MOMENT_COMPONENT component) const {
+								   const Eigen::VectorXd &x, core::MOMENT_COMPONENT component) const {
   return calcOutputD2MomentumComponent(x, component);
 }

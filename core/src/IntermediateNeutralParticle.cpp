@@ -4,12 +4,19 @@
 namespace core = kfbase::core;
 
 core::IntermediateNeutralParticle::IntermediateNeutralParticle(
-    const std::string &name, double mass)
-    : core::VertexParticle(name, 4, mass) {
+							       const std::string &name, double mass)
+  : core::VertexParticle(name, 4, mass) {
   setLowerLimit(3, 0.);
 }
 
 core::IntermediateNeutralParticle::~IntermediateNeutralParticle() {}
+
+bool core::IntermediateNeutralParticle::isOutputD2MomentumComponentZero(
+									core::MOMENT_COMPONENT component) const {
+  // calcOutputD2MomentumComponent() returns an all-zero matrix for px, py and
+  // pz. Skipping the call is mathematically a no-op.
+  return (core::MOMENT_E != component);
+}
 
 double core::IntermediateNeutralParticle::calcOutputMomentumComponent(const Eigen::VectorXd &x,
                                                                       core::MOMENT_COMPONENT component) const {
@@ -167,30 +174,26 @@ Eigen::VectorXd core::IntermediateNeutralParticle::calcOutputDVertexComponent(co
 
 Eigen::MatrixXd core::IntermediateNeutralParticle::calcInputD2VertexComponent(const Eigen::VectorXd &x,
                                                                               kfbase::core::VERTEX_COMPONENT component) const {
-    // 0 - px
-    // 1 - py
-    // 2 - pz
-    // 3 - t
-    const long bi = getBeginIndex();
-    Eigen::MatrixXd result = vertex_->calcD2CartesianCoordinate(x, component);
-    switch (component) {
-    case kfbase::core::VERTEX_X:
-      result(bi, bi + 3) += 1.;
-      result(bi + 3, bi) += 1.;
-      break;
-    case kfbase::core::VERTEX_Y:
-      result(bi + 1, bi + 3) += 1.;
-      result(bi + 3, bi + 1) += 1.;
-      break;
-    case kfbase::core::VERTEX_Z:
-      result(bi + 2, bi + 3) += 1.;
-      result(bi + 3, bi + 2) += 1.;
-      break;
+  const long bi = getBeginIndex();
+  Eigen::MatrixXd result = vertex_->calcD2CartesianCoordinate(x, component);
+  switch (component) {
+  case kfbase::core::VERTEX_X:
+    result(bi, bi + 3) += 1.;
+    result(bi + 3, bi) += 1.;
+    break;
+  case kfbase::core::VERTEX_Y:
+    result(bi + 1, bi + 3) += 1.;
+    result(bi + 3, bi + 1) += 1.;
+    break;
+  case kfbase::core::VERTEX_Z:
+    result(bi + 2, bi + 3) += 1.;
+    result(bi + 3, bi + 2) += 1.;
+    break;
   }
   return result;
 }
 
 Eigen::MatrixXd core::IntermediateNeutralParticle::calcOutputD2VertexComponent(const Eigen::VectorXd &x,
-                                                                              kfbase::core::VERTEX_COMPONENT) const {
+									       kfbase::core::VERTEX_COMPONENT) const {
   return Eigen::MatrixXd::Zero(x.size(), x.size());
 }

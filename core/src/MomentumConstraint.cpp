@@ -35,9 +35,9 @@ namespace nopt = kfbase::newtonian_opt;
 namespace core = kfbase::core;
 
 core::MomentumConstraint::MomentumConstraint(
-    const std::string& name, core::MOMENT_COMPONENT component)
-    : nopt::EqualityLagrangeConstraint(name, 0.),
-      _component(component) {}
+					     const std::string& name, core::MOMENT_COMPONENT component)
+  : nopt::EqualityLagrangeConstraint(name, 0.),
+    _component(component) {}
 
 core::MomentumConstraint::~MomentumConstraint() {}
 
@@ -69,11 +69,26 @@ Eigen::VectorXd core::MomentumConstraint::dh(const Eigen::VectorXd& x) const {
 
 Eigen::MatrixXd core::MomentumConstraint::d2h(const Eigen::VectorXd& x) const {
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
+  // ---------------------------------------------------------------------------
+  // PERF: skip the contributions which are identically zero.
+  //
+  // For a particle whose second derivative of the requested momentum component
+  // is identically zero (ConstantMomentumParticle for all components,
+  // ParticlePxPyPz and IntermediateNeutralParticle for px, py, pz), the
+  // corresponding calc{In,Out}putD2MomentumComponent() returns
+  // MatrixXd::Zero(x.size(), x.size()), i.e. adding or subtracting it is a
+  // no-op. Skipping the call removes an allocation and a memset of the full
+  // N x N matrix without changing a single value.
+  // ---------------------------------------------------------------------------
   for (const auto& el : inputs_) {
-    result += el->calcInputD2MomentumComponent(x, _component);
+    if (!el->isInputD2MomentumComponentZero(_component)) {
+      result += el->calcInputD2MomentumComponent(x, _component);
+    }
   }
   for (const auto& el : outputs_) {
-    result -= el->calcOutputD2MomentumComponent(x, _component);
+    if (!el->isOutputD2MomentumComponentZero(_component)) {
+      result -= el->calcOutputD2MomentumComponent(x, _component);
+    }
   }
   return result;
 }

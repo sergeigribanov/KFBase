@@ -22,6 +22,11 @@ namespace kfbase {
                                                             kfbase::core::MOMENT_COMPONENT) const override final;
       virtual Eigen::MatrixXd calcInputD2MomentumComponent(const Eigen::VectorXd &,
                                                            kfbase::core::MOMENT_COMPONENT) const override final;
+      // The four-momentum of this particle is constant, therefore the second
+      // derivatives of all the four components with respect to any parameter
+      // are identically zero and the constraints may skip the construction of
+      // the (all-zero) N x N matrix.
+      virtual bool isOutputD2MomentumComponentZero(kfbase::core::MOMENT_COMPONENT) const override final;
     };
   } // namespace core
 } // namespace kfbase

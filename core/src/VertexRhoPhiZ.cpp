@@ -7,6 +7,13 @@ VertexRhoPhiZ::VertexRhoPhiZ(const std::string &name) : Vertex(name) {}
 
 VertexRhoPhiZ::~VertexRhoPhiZ() {}
 
+bool VertexRhoPhiZ::isD2VertexComponentZero(VERTEX_COMPONENT component) const {
+  // calcD2CartesianCoordinate() returns an all-zero matrix for VERTEX_Z
+  // ("break" without any assignment), but non-zero blocks for VERTEX_X and
+  // VERTEX_Y (second derivatives of rho*cos(phi) and rho*sin(phi)).
+  return (VERTEX_Z == component);
+}
+
 double
 VertexRhoPhiZ::calcCartesianCoordinate(const Eigen::VectorXd &x,
                                        VERTEX_COMPONENT component) const {

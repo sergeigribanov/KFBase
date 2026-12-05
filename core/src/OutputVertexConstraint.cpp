@@ -36,7 +36,7 @@ namespace core = kfbase::core;
 
 core::OutputVertexConstraint::OutputVertexConstraint(const std::string& name,
                                                      core::VERTEX_COMPONENT component)
-    : nopt::EqualityLagrangeConstraint(name), _component(component) {}
+  : nopt::EqualityLagrangeConstraint(name), _component(component) {}
 
 core::OutputVertexConstraint::~OutputVertexConstraint() {}
 
@@ -85,8 +85,19 @@ Eigen::MatrixXd core::OutputVertexConstraint::d2h(const Eigen::VectorXd& x) cons
   Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
   const auto it = getTargets().begin();
   // !!! cast
+  // The particle side is always evaluated: its second derivative is non-zero
+  // for every VertexParticle implementation actually used by the constraints
+  // (ChargedParticle has non-zero blocks for all three components).
   result += static_cast<const core::VertexParticle*>(it->second)
-      ->calcOutputD2VertexComponent(x, _component);
-  result -= vertex_->calcD2CartesianCoordinate(x, _component);
+    ->calcOutputD2VertexComponent(x, _component);
+  // ---------------------------------------------------------------------------
+  // PERF: VertexXYZ has an identically zero second derivative for all
+  // components, so the subtraction of the (all-zero) N x N matrix is skipped.
+  // This is mathematically a no-op, but saves an allocation and a memset of the
+  // full N x N matrix per call (N is the total number of the fit parameters).
+  // ---------------------------------------------------------------------------
+  if (!vertex_->isD2VertexComponentZero(_component)) {
+    result -= vertex_->calcD2CartesianCoordinate(x, _component);
+  }
   return result;
 }

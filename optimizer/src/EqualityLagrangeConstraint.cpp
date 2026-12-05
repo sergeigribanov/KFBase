@@ -38,8 +38,8 @@
 namespace nopt = kfbase::newtonian_opt;
 
 nopt::EqualityLagrangeConstraint::EqualityLagrangeConstraint(
-    const std::string& name, double constraintValue)
-    : nopt::LagrangeConstraint(name), _constraintValue(constraintValue) {}
+							     const std::string& name, double constraintValue)
+  : nopt::LagrangeConstraint(name), _constraintValue(constraintValue) {}
 
 nopt::EqualityLagrangeConstraint::~EqualityLagrangeConstraint() {}
 
@@ -78,13 +78,31 @@ Eigen::MatrixXd nopt::EqualityLagrangeConstraint::d2f(
   if (!recalc) {
     return getCurD2F();
   }
-  Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size());
+  // ---------------------------------------------------------------------------
+  // PERF. The original implementation allocated THREE N x N matrices:
+  //
+  //     Eigen::MatrixXd result = Eigen::MatrixXd::Zero(x.size(), x.size()); // 1
+  //     result = x(li) * d2h(x);     // d2h allocates (2); the assignment only
+  //                                  // re-evaluates into "result", and the
+  //                                  // previously zeroed "result" is thrown away
+  //
+  // The zeroed matrix was immediately overwritten, i.e. the alloc + the memset
+  // of 20 KB (for the 4-pion hypothesis) were pure waste. The product is now
+  // evaluated in place on the matrix returned by d2h:
+  //
+  //     Eigen::MatrixXd result = d2h(x);   // one allocation (inside d2h)
+  //     result *= x(li);                   // in-place scaling, no allocation
+  //
+  // The values are bit-for-bit identical: the same double-by-double product,
+  // only the order of "allocate" and "multiply" is changed. The border rows and
+  // columns are set exactly as before.
+  // ---------------------------------------------------------------------------
   const long li = getLambdaIndex();
-  result = x(li) * d2h(x);
+  Eigen::MatrixXd result = d2h(x);
+  result *= x(li);
   Eigen::VectorXd tmpDh = dh(x);
   result.block(0, li, x.size(), 1) = tmpDh;
   result.block(li, 0, 1, x.size()) = tmpDh.transpose();
   result(li, li) = 0;
   return result;
 }
-
